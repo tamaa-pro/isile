@@ -2989,7 +2989,7 @@ def public_api(name):
     cn=CONN.get(name,{})
     act=is_live(name,r["proto"],r["status"],cn.get("sess",0))
     spu,spd=speed_of(name) if act else (0,0)
-    return jsonify(flow=is_flow(name,r["proto"],act),conn=cn.get("n",0),conn_limit=r["conn_limit"],name=r["name"],proto=r["proto"],transport=r["transport"],tls=r["tls"],status=r["status"],active=act,up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],sp_up=spu,sp_down=spd,now=int(time.time()),cc=server_cc())
+    return jsonify(flow=is_flow(name,r["proto"],act),conn=cn.get("n",0),conn_mode=CONN_MODE[0],conn_limit=r["conn_limit"],name=r["name"],proto=r["proto"],transport=r["transport"],tls=r["tls"],status=r["status"],active=act,up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],sp_up=spu,sp_down=spd,now=int(time.time()),cc=server_cc())
 @app.get("/<name>")
 def public_page(name):
     name=name.lower()
