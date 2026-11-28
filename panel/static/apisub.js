@@ -21,7 +21,7 @@ cd_search:'بحث عن حساب',cd_new:'كونفيج جديد من {0}',cd_edit
 cd_label:'اسم الكونفيج',cd_label_hint:'الاسم الذي يظهر في التطبيق. يمكن إنشاء عدة كونفيجات من الحساب نفسه.',cd_delivery:'الإرسال',cd_apis:'روابط API المستلمة',cd_apis_hint:'اختر روابط API التي يصلها هذا الكونفيج؛ بلا اختيار لا يُرسل عبر API',
 cd_reset:'إعادة الكل للتلقائي',cd_link:'الرابط الناتج',cd_auto:'تلقائي',cd_inactive:'الحساب غير نشط فلا يُرسل',cd_no_delivery:'لا يُرسل',
 dl_none:'لا شيء',dl_api:'API',dl_sub:'اشتراك',dl_both:'الاثنان',
-g_id:'الهوية',g_conn:'الاتصال',g_ws:'WebSocket',g_payload:'Payload والبروكسي',g_tls:'TLS',g_net:'الشبكة',g_dns:'نفق DNS',g_dnsadv:'خيارات DNS المتقدمة',g_adv:'متقدم',
+g_id:'الهوية',g_conn:'الاتصال',g_ws:'WebSocket',g_payload:'Payload والبروكسي',g_tls:'TLS',g_net:'الشبكة',g_dns:'نفق DNS',g_dnsadv:'خيارات DNS المتقدمة',g_adv:'متقدم',g_notes:'الملاحظات',cf_notesOn:'تفعيل الملاحظة',cf_notes:'نص الملاحظة',ch_notesOn:'تظهر للمستخدم في التطبيق على الكونفيج، ولا يحملها الرابط (تصل عبر JSON فقط)',ch_notes:'تقبل نفس تلوين سجل الاتصال: <font color="#34d399">نص</font> أو أكواد ANSI مثل \\e[32m',
 cf_label:'الاسم',cf_host:'العنوان (Host)',cf_port:'المنفذ',cf_ws:'WebSocket',cf_wsPath:'مسار WebSocket',cf_wsHost:'ترويسة Host',cf_payloadOn:'تفعيل Payload',cf_payload:'Payload',
 cf_proxyHost:'بروكسي بعيد (Remote Proxy)',cf_proxyPort:'منفذ البروكسي',cf_tls:'TLS',cf_sni:'SNI',cf_tlsVersion:'إصدار TLS',cf_insecure:'السماح بشهادة غير موثوقة',
 cf_dnsTransport:'نقل DNS',cf_dnsResolver:'المحلّل (Resolver)',cf_dnsRecord:'نوع السجل',cf_dnsListen:'المستمع المحلي',cf_dnsCompat:'توافق dnstt',cf_dnsIdle:'idle-timeout (ث)',cf_dnsKeepalive:'keepalive (ث)',
@@ -54,7 +54,7 @@ cd_search:'Search accounts',cd_new:'New config from {0}',cd_edit:'Edit config',c
 cd_label:'Config name',cd_label_hint:'The name shown in the app. You can make several configs from the same account.',cd_delivery:'Delivery',cd_apis:'Receiving API links',cd_apis_hint:'Pick the API links this config reaches; with none picked it is not sent through the API',
 cd_reset:'Reset everything to auto',cd_link:'Resulting link',cd_auto:'auto',cd_inactive:'Account is not active, so it is not sent',cd_no_delivery:'Not sent',
 dl_none:'None',dl_api:'API',dl_sub:'Subscription',dl_both:'Both',
-g_id:'Identity',g_conn:'Connection',g_ws:'WebSocket',g_payload:'Payload & proxy',g_tls:'TLS',g_net:'Network',g_dns:'DNS tunnel',g_dnsadv:'Advanced DNS options',g_adv:'Advanced',
+g_id:'Identity',g_conn:'Connection',g_ws:'WebSocket',g_payload:'Payload & proxy',g_tls:'TLS',g_net:'Network',g_dns:'DNS tunnel',g_dnsadv:'Advanced DNS options',g_adv:'Advanced',g_notes:'Notes',cf_notesOn:'Enable note',cf_notes:'Note text',ch_notesOn:'Shown to the user in the app on this config; a link cannot carry it (JSON only)',ch_notes:'Supports the same colors as the connection log: <font color="#34d399">text</font> or ANSI codes like \\e[32m',
 cf_label:'Name',cf_host:'Address (Host)',cf_port:'Port',cf_ws:'WebSocket',cf_wsPath:'WebSocket path',cf_wsHost:'Host header',cf_payloadOn:'Enable payload',cf_payload:'Payload',
 cf_proxyHost:'Remote proxy',cf_proxyPort:'Proxy port',cf_tls:'TLS',cf_sni:'SNI',cf_tlsVersion:'TLS version',cf_insecure:'Allow untrusted certificate',
 cf_dnsTransport:'DNS transport',cf_dnsResolver:'Resolver',cf_dnsRecord:'Record type',cf_dnsListen:'Local listener',cf_dnsCompat:'dnstt compatibility',cf_dnsIdle:'idle-timeout (s)',cf_dnsKeepalive:'keepalive (s)',
@@ -184,7 +184,7 @@ box.replaceChildren(...(a.length?a.map(x=>el('button',{type:'button',class:'cfg-
 q.addEventListener('input',paint);paint();
 const d=modal(t('cd_pick'),el('div',{class:'stack'},s.accounts.length>6?q:null,box),[btn(t('cancel'),'xmark',()=>d.close())])}
 /* ---------- config editor ---------- */
-const GROUPS=['id','conn','ws','payload','net','tls','dns','dnsadv','adv'];
+const GROUPS=['id','conn','ws','payload','net','tls','dns','dnsadv','adv','notes'];
 const COLLAPSED={dnsadv:1,adv:1};
 async function cfgForm(account,cfg,done,preset){
 let F;
@@ -211,7 +211,7 @@ inp=el('select',{dir:'ltr'},...f.opts.map(o=>el('option',{value:o},o===''?t('cd_
 inp.value=st.ov[k]!==undefined?st.ov[k]:(prof[k]===undefined?'':prof[k]);
 inp.addEventListener('change',()=>{st.ov[k]=inp.value;queue()})}
 else if(f.t==='area'){
-inp=el('textarea',{rows:3,dir:'ltr',maxlength:f.mx||1500,placeholder:holder(k)});inp.value=st.ov[k]||'';
+inp=k==='notes'?el('textarea',{rows:9,dir:'auto',class:'cfg-notes',maxlength:f.mx||4000}):el('textarea',{rows:3,dir:'ltr',maxlength:f.mx||1500,placeholder:holder(k)});inp.value=st.ov[k]||'';
 inp.addEventListener('input',()=>{if(inp.value==='')delete st.ov[k];else st.ov[k]=inp.value;queue()})}
 else{
 inp=el('input',{dir:'ltr',autocomplete:'off',maxlength:f.mx||253,placeholder:holder(k)||t('cd_auto')});if(f.t==='int'){inp.setAttribute('inputmode','numeric')}
@@ -247,7 +247,7 @@ if(f.when)for(const[wk,vals]of Object.entries(f.when)){if(!vals.includes(prof[wk
 c.box.hidden=!show;
 if(f.t==='bool'){if(st.ov[k]===undefined){c.inp.classList.toggle('on',!!prof[k]);c.inp.setAttribute('aria-checked',String(!!prof[k]))}}
 else if(f.t==='select'){if(st.ov[k]===undefined)c.inp.value=prof[k]===undefined?'':prof[k]}
-else if(!c.inp.matches(':focus')||c.inp.value===''){c.inp.placeholder=holder(k)||t('cd_auto')}}
+else if(k!=='notes'&&(!c.inp.matches(':focus')||c.inp.value==='')){c.inp.placeholder=holder(k)||t('cd_auto')}}
 }catch(e){msg.classList.add('bad');msg.textContent=(tx('e_'+e.message)!=='e_'+e.message?t('e_'+e.message):e.message)+(e.detail?': '+(I18N[LANG]['cf_'+e.detail]?t('cf_'+e.detail):e.detail):'')}};
 let tm=null;const queue=()=>{clearTimeout(tm);tm=setTimeout(refresh,250)};
 const resetAll=()=>{st.ov={};for(const[k,c]of Object.entries(ctl)){if(c.f.t==='bool'||c.f.t==='select'){}else c.inp.value=''}refresh()};

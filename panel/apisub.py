@@ -52,7 +52,7 @@ PROFILE={"uid":"","name":"","kind":"SSH","host":"","port":22,"user":"","pass":""
 "network":"tcp","security":"","flow":"","pbk":"","sid":"","spx":"","alterId":0,"vmessScy":"auto","encryption":"none","serviceName":"",
 "dns":"","dnsResolver":"8.8.8.8:53","dnsPubkey":"","dnsRecord":"","dnsCompat":False,"dnsListen":"","dnsTransport":"udp","forward":"socks5","auth":False,
 "dnsIdle":"","dnsKeepalive":"","dnsUdpTimeout":"","dnsOpenStream":"","dnsWorkers":"","dnsRps":"","dnsMaxQname":"","dnsMaxLabels":"","dnsClientId":"",
-"dnsUtls":"","dnsLogLevel":"","dnsExtra":""}
+"dnsUtls":"","dnsLogLevel":"","dnsExtra":"","notesOn":False,"notes":""}
 # ---- which settings each kind of account can change (k, type, group, extra) ----
 def _f(k,t,g,**x):
     o={"k":k,"t":t,"g":g}
@@ -77,7 +77,7 @@ _f("mux","bool","net")]+[
 _f("tls","bool","tls"),_f("sni","text","tls",when={"tls":[True]}),_f("fingerprint","select","tls",opts=FPS,when={"tls":[True]}),_f("alpn","text","tls",mx=60,when={"tls":[True]}),_f("insecure","bool","tls",when={"tls":[True]})]
 FIELDS_V2_VLESS=[_f("flow","select","adv",opts=FLOWS),_f("encryption","text","adv",mx=20)]
 FIELDS_V2_VMESS=[_f("alterId","int","adv",lo=0,hi=64),_f("vmessScy","select","adv",opts=VMESS_SCY)]
-COMMON=[_f("label","text","id",mx=40)]
+COMMON=[_f("label","text","id",mx=40),_f("notesOn","bool","notes"),_f("notes","area","notes",mx=4000,when={"notesOn":[True]})]
 def setup(g):
     global A
     A=_NS(g)
