@@ -804,6 +804,7 @@ field(t('lim_basis'),basisDd),
 field(t('lim_used'),usedIn),
 el('div',{class:'row'},btn(t('save'),'floppy-disk',saveLim,'pri'),btn(t('lim_reset'),'eraser',resetMonth)))),
 pub:()=>sec('eye',t('pg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('pg_desc')),seg([{v:'on',l:t('pg_on'),i:'eye'},{v:'off',l:t('pg_off'),i:'eye-slash'}],s.public_page?'on':'off',async v=>{try{await api('POST','/api/settings',{public_page:v==='on'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('div',{class:'f'},el('span',{},t('pg_token')),seg([{v:'name',l:t('pg_tok_name'),i:'user'},{v:'token',l:t('pg_tok_rand'),i:'key'}],s.public_token?'token':'name',async v=>{try{await api('POST','/api/settings',{public_token:v==='token'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('small',{class:'muted'},t('pg_token_hint'))))),
+bot:()=>typeof botCard==='function'?botCard():null,
 api:()=>typeof apiCard==='function'?apiCard():null,
 banner:()=>sec('bullhorn',t('bn_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('bn_desc')),el('div',{class:'kv'},el('span',{},t('bn_on')),bnSw),bnBox,el('div',{class:'row'},btn(t('save'),'floppy-disk',()=>saveBn({banner:bn.value,banner_on:bnOn}),'pri'),btn(t('bn_reset'),'rotate-left',async()=>{bn.value=s.banner_default||'';await saveBn({banner:bn.value,banner_on:bnOn})})))),
 logs:()=>(fillLogs(),sec('file-lines',t('lg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('lg_desc')),lgBox))),
@@ -815,7 +816,7 @@ row('cloud-arrow-down',t('sys_update'),t('sys_update_desc'),btn('','cloud-arrow-
 row('broom',t('sys_reset'),t('sys_reset_desc'),btn('','broom',doReset,'dgr')),
 row('trash',t('sys_uninstall'),t('sys_uninstall_desc'),btn('','trash',doUninstall,'dgr'))))
 };
-const PAGES={customize:['appearance','limits','pub','banner'],security:['password','sessions','domain'],protocols:['comps'],api:['api'],system:['logs','system']};
+const PAGES={customize:['appearance','limits','pub','banner'],security:['password','sessions','domain'],protocols:['comps'],bot:['bot'],api:['api'],system:['logs','system']};
 $('#view').replaceChildren(el('div',{class:'page'},pageHead(page),...(PAGES[page]||[]).map(k=>SECS[k]())))
 }
 const RAWB='https://raw.githubusercontent.com/tamaa-pro/isile/refs/heads/',BR_STABLE='latest-stable-version',BR_LATEST='main',VRE=/^[0-9A-Za-z .+_-]{1,32}$/;
@@ -842,7 +843,7 @@ localStorage.setItem('lang',v);
 const d=document.documentElement;d.lang=v;d.dir=v==='ar'?'rtl':'ltr';LANG=v;
 shell();route()
 }
-const NAV=[['dashboard','gauge-high'],['accounts','users'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['api','plug'],['system','gears']];
+const NAV=[['dashboard','gauge-high'],['accounts','users'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['system','gears']];
 const pageHead=p=>el('div',{class:'pg-h'},el('span',{class:'ico c1'},ic((NAV.find(x=>x&&x[0]===p)||[0,'gear'])[1])),el('h2',{},t('nav_'+p)));
 const VIEWS={
 dashboard:async()=>{await Promise.all([loadStats(),loadAcc()]);drawDash()},
@@ -850,6 +851,7 @@ accounts:async()=>{await loadAcc();viewAccounts()},
 customize:()=>viewSettings('customize'),
 security:()=>viewSettings('security'),
 protocols:()=>viewSettings('protocols'),
+bot:()=>viewSettings('bot'),
 api:()=>viewSettings('api'),
 system:()=>viewSettings('system')
 };

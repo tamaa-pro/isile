@@ -1,0 +1,1287 @@
+"""isile 1.10.8: Telegram management bot.
+
+A long-polling bot (no webhook, no extra dependency: only urllib) that gives the panel admins a monitoring and management
+interface inside Telegram. Rules:
+  * Only the @usernames listed in the panel are served; everybody else (and every group chat) is ignored silently.
+    The first time a listed username talks to the bot its numeric Telegram id is pinned, so a later owner of a released
+    username cannot take its place. Removing the username from the panel releases the pin.
+  * An optional password (hash only) can be required even from listed admins; a login lasts the chosen time.
+  * The bot never reads the Telegram token back to the web UI and never does the sensitive things (reset, uninstall,
+    security settings): those need the panel.
+It reuses the panel's own request handlers (accounts, settings, components, api links, system) so every rule and every
+side effect is exactly the one of the web panel. This file owns the bot, the /api/tgbot endpoints and nothing else;
+app.py only calls setup(globals()) and start().
+"""
+import re,os,json,time,html,secrets,threading,traceback
+from urllib.request import urlopen,Request
+from urllib.error import HTTPError,URLError
+from datetime import datetime,timezone
+from zoneinfo import ZoneInfo
+from werkzeug.security import generate_password_hash,check_password_hash
+from flask import jsonify,request
+import apisub
+
+A=None  # the namespace of app.py (set by setup)
+class _NS:
+    def __init__(s,g):
+        s.__dict__["_g"]=g
+    def __getattr__(s,k):
+        try:
+            return s._g[k]
+        except KeyError:
+            raise AttributeError(k)
+API="https://api.telegram.org"
+TOKEN_RE=re.compile(r"^[0-9]{6,12}:[A-Za-z0-9_-]{30,60}$")
+USER_RE=re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+PW_RE=re.compile(r"^[\x21-\x7e]{4,64}$")
+TTLS=(3600,43200,86400,604800)
+TTL_DEF=43200
+MAX_ADMINS=20
+PAGE=8
+ST={"running":False,"error":"","ok":0}
+AUTH=None
+AUTH_L=threading.Lock()
+PWF={}      # uid -> [wrong passwords, first]
+CONV={}     # uid -> pending text prompt
+WIZ={}      # uid -> account being created
+SRCH={}     # uid -> last search text
+NL=threading.Lock()
+PN={"ssh":"SSH","vless":"VLESS","vmess":"VMess","trojan":"Trojan"}
+TN={"ws":"WebSocket","ssl":"SSL","direct":"Direct","udp":"UDP Custom","grpc":"gRPC","xhttp":"XHTTP","dns":"VayDNS","slowdns":"SlowDNS"}
+STT={"active":"نشط","disabled":"معطّل","expired":"منتهي","limit":"تجاوز الحد"}
+STE={"active":"🟢","disabled":"⏸","expired":"⌛","limit":"⛔"}
+ERR={"bad_proto":"بروتوكول غير صالح","bad_name":"الاسم: أحرف إنجليزية صغيرة وأرقام و _ بطول 3-20 ويبدأ بحرف","name_taken":"الاسم مستخدم","name_reserved":"الاسم محجوز في النظام","bad_values":"قيم غير صالحة","past_date":"يجب أن يكون تاريخ الانتهاء في المستقبل","bad_uuid":"UUID غير صالح","bad_secret":"كلمة المرور: 6-64 حرفاً من A-Za-z0-9@#%_.+=-","not_found":"غير موجود","system":"خطأ في النظام","combo_disabled":"هذه التركيبة معطّلة أو غير مثبتة","busy":"توجد عملية جارية، انتظر انتهاءها","bad_channel":"نسخة غير صالحة","too_many":"تجاوزت الحد المسموح","api_bad_enc_key":"مفتاح التشفير: 8-128 رمزاً من الحروف الإنجليزية والأرقام والرموز بلا مسافات","api_bad_password":"كلمة المرور: 4-64 رمزاً بلا مسافات","unavailable":"تعذّر الوصول إلى المصدر"}
+CLB={"sshws":"SSH WebSocket","sshssl":"SSH SSL","sshdirect":"SSH Direct","sshudp":"SSH UDP Custom","vless":"VLESS","vmess":"VMess","trojan":"Trojan","sshdns":"SSH VayDNS","vlessdns":"VLESS VayDNS","vmessdns":"VMess VayDNS","trojandns":"Trojan VayDNS","sshslowdns":"SSH SlowDNS"}
+MLB={"tls":"TLS","plain":"بدون TLS","udp":"UDP"}
+WHY={"not_installed":"المكوّن غير مثبّت. ثبّته من اللوحة ← البروتوكولات","no_tls":"تحتاج نطاقاً مع TLS","no_domain":"تحتاج نطاق نفق DNS","disabled":""}
+CMODES={"sessions":"الجلسات","ips":"عناوين IP","active":"النشطون الآن","hwid":"معرّف الجهاز (HWID)"}
+SVN={"xray":"Xray","nginx":"Nginx","vpnbridge":"جسر WS","vpnmux":"Mux","vpnstunnel":"Stunnel","ssh":"SSH","panel":"اللوحة","udp-custom":"UDP Custom","vaydns":"VayDNS","slowdns":"SlowDNS"}
+PTN={"ssh":"SSH","http":"HTTP","https":"HTTPS","panel":"اللوحة","udp":"UDP","dns":"DNS"}
+IL={"ssh_tls":"SSH عبر TLS","ssh_plain":"SSH عادي","ssl_tls":"SSH SSL","direct_addr":"عنوان SSH المباشر","udp_addr":"عنوان UDP Custom","udp_port":"منفذ UDP","dns_ssh":"SSH VayDNS","sdns_ssh":"SSH SlowDNS","app_link":"رابط التطبيق","app_link_tls":"رابط التطبيق (TLS)","app_link_plain":"رابط التطبيق (بدون TLS)","user":"المستخدم","pass":"كلمة المرور","uuid":"UUID","payload":"Payload","sni":"SNI","link_tls":"رابط (TLS)","link_plain":"رابط (بدون TLS)","dns_link_tls":"رابط VayDNS (TLS)","dns_link_plain":"رابط VayDNS","grpc_service":"اسم خدمة gRPC","xhttp_path":"مسار XHTTP","page":"صفحة الحساب"}
+PROMPTS={"search":"🔎 أرسل جزءاً من اسم الحساب أو ملاحظته للبحث:","w_name":"✍️ أرسل اسم الحساب (أحرف إنجليزية صغيرة وأرقام و _ بطول 3-20، يبدأ بحرف):","w_days":"✍️ أرسل عدد الأيام (0 = بلا انتهاء):","w_quota":"✍️ أرسل الحصة بالـ GB (0 = بلا حد، ويقبل كسوراً مثل 2.5):","w_limit":"✍️ أرسل حد المتصلين (0 = بلا حد):","x_rn":"✍️ أرسل عدد الأيام المراد إضافتها:","x_q":"✍️ أرسل الحصة الجديدة بالـ GB (0 = بلا حد):","x_cl":"✍️ أرسل حد المتصلين الجديد (0 = بلا حد):","x_nt":"✍️ أرسل الملاحظة الجديدة (حتى 100 حرف، وأرسل - لمسحها):","g_cap":"✍️ أرسل السقف الشهري بالـ GB (0 = بلا سقف):","k_name":"✍️ أرسل الاسم الجديد للرابط:","k_ek":"✍️ أرسل مفتاح التشفير (8-128 رمزاً من الحروف الإنجليزية والأرقام والرموز بلا مسافات):","k_pw":"✍️ أرسل كلمة المرور (4-64 رمزاً بلا مسافات):"}
+
+# ---------------- helpers ----------------
+class TgErr(Exception):
+    def __init__(s,desc,code=0,retry=0):
+        Exception.__init__(s,desc)
+        s.desc=desc
+        s.code=code
+        s.retry=retry
+def esc(s):
+    return html.escape(str(s),quote=False)
+def tg(tok,method,params=None,timeout=15):
+    req=Request("%s/bot%s/%s"%(API,tok,method),data=json.dumps(params or {}).encode(),headers={"Content-Type":"application/json"})
+    try:
+        with urlopen(req,timeout=timeout) as r:
+            body=r.read()
+    except HTTPError as e:
+        body=e.read()
+    except (URLError,OSError,ValueError) as e:
+        raise TgErr("network: %s"%str(getattr(e,"reason",e)).replace(tok,"***"),-1)
+    try:
+        j=json.loads(body)
+    except ValueError:
+        raise TgErr("bad response",-2)
+    if not j.get("ok"):
+        raise TgErr(str(j.get("description","")),int(j.get("error_code",0)),int((j.get("parameters") or {}).get("retry_after",0)))
+    return j["result"]
+def kb(*rows):
+    out=[]
+    for r in rows:
+        if r:
+            out.append([{"text":b[0],"callback_data":b[1]} for b in r])
+    return {"inline_keyboard":out}
+def plain(t):
+    return html.unescape(re.sub(r"<[^>]+>","",t))
+def send(tok,chat,text,mk=None):
+    p={"chat_id":chat,"text":text[:4000],"parse_mode":"HTML","disable_web_page_preview":True}
+    if mk:
+        p["reply_markup"]=mk
+    try:
+        return tg(tok,"sendMessage",p)["message_id"]
+    except TgErr as e:
+        if "parse entities" not in e.desc:
+            raise
+        p["text"]=plain(text)[:4000]
+        p.pop("parse_mode")
+        return tg(tok,"sendMessage",p)["message_id"]
+def edit(tok,chat,mid,text,mk=None):
+    p={"chat_id":chat,"message_id":mid,"text":text[:4000],"parse_mode":"HTML","disable_web_page_preview":True,"reply_markup":mk or {"inline_keyboard":[]}}
+    try:
+        tg(tok,"editMessageText",p)
+    except TgErr as e:
+        if "not modified" in e.desc:
+            return mid
+        if "parse entities" in e.desc:
+            p["text"]=plain(text)[:4000]
+            p.pop("parse_mode")
+            tg(tok,"editMessageText",p)
+            return mid
+        if e.code==400:
+            return send(tok,chat,text,mk)
+        raise
+    return mid
+def delmsg(tok,chat,mid):
+    try:
+        tg(tok,"deleteMessage",{"chat_id":chat,"message_id":mid})
+    except TgErr:
+        pass
+def ans(tok,cid,text="",alert=False):
+    try:
+        tg(tok,"answerCallbackQuery",{"callback_query_id":cid,"text":text[:190],"show_alert":bool(alert)})
+    except TgErr:
+        pass
+def show(ctx,text,mk=None):
+    if ctx.get("mid"):
+        ctx["mid"]=edit(ctx["tok"],ctx["chat"],ctx["mid"],text,mk)
+    else:
+        ctx["mid"]=send(ctx["tok"],ctx["chat"],text,mk)
+def icall(fn,body=None,*args,method="POST"):
+    """Run a panel request handler (without its login check) inside a fake request. Returns (status, json)."""
+    f=getattr(fn,"__wrapped__",fn)
+    with A.app.test_request_context("/",method=method,json=body):
+        r=A.app.make_response(f(*args))
+        return r.status_code,(r.get_json(silent=True) or {})
+def etext(j):
+    c=j.get("error","error")
+    d=j.get("detail")
+    return "❌ "+ERR.get(c,str(c))+((" ("+str(d)+")") if d and c in ("system","combo_disabled") else "")
+def fb(n):
+    n=float(n or 0)
+    for u in ("B","KB","MB","GB","TB"):
+        if n<1024 or u=="TB":
+            return "%d B"%n if u=="B" else "%.2f %s"%(n,u)
+        n/=1024
+def bar(p,w=10):
+    p=max(0.0,min(100.0,float(p or 0)))
+    k=int(round(p/100*w))
+    return "▰"*k+"▱"*(w-k)
+def spark(v):
+    m=max(v) if v else 0
+    return "".join("▁▂▃▄▅▆▇█"[min(7,int(x/m*7.999))] if m and x else "▁" for x in v)
+def fdur(s):
+    s=int(s)
+    d,h,m=s//86400,s%86400//3600,s%3600//60
+    return ("%d يوم "%d if d else "")+"%d س %d د"%(h,m)
+def tz():
+    try:
+        return ZoneInfo(A.panel_tz())
+    except Exception:
+        return timezone.utc
+def fdate(ts):
+    return datetime.fromtimestamp(ts,tz()).strftime("%Y-%m-%d")
+def fclock():
+    return datetime.now(tz()).strftime("%H:%M:%S")
+def left(ts):
+    d=int((ts-time.time())//86400)
+    if ts<=time.time():
+        return "منتهٍ منذ %d يوم"%(-d) if d<0 else "انتهى اليوم"
+    return "بعد %d يوم"%d if d>0 else "ينتهي اليوم"
+def fnum(v):
+    return ("%g"%v)
+# ---------------- settings and sessions ----------------
+def admins():
+    return [x for x in A.get("tg_admins","").lower().split(",") if x]
+def pw_on():
+    return A.get("tg_pw_on","0")=="1" and bool(A.get("tg_pw_hash",""))
+def pw_ttl():
+    try:
+        v=int(A.get("tg_pw_ttl",str(TTL_DEF)))
+    except ValueError:
+        v=TTL_DEF
+    return v if v in TTLS else TTL_DEF
+def auth_map():
+    global AUTH
+    with AUTH_L:
+        if AUTH is None:
+            try:
+                AUTH={str(k):int(v) for k,v in json.loads(A.get("tg_auth","{}")).items()}
+            except Exception:
+                AUTH={}
+        return AUTH
+def auth_save():
+    with AUTH_L:
+        now=time.time()
+        for k in [k for k,v in AUTH.items() if v<=now]:
+            AUTH.pop(k,None)
+        A.put("tg_auth",json.dumps(AUTH))
+def authed(uid):
+    return (not pw_on()) or auth_map().get(str(uid),0)>time.time()
+def revoke(uid=None):
+    m=auth_map()
+    if uid is None:
+        m.clear()
+    else:
+        m.pop(str(uid),None)
+    auth_save()
+def pins():
+    try:
+        return {str(k):int(v) for k,v in json.loads(A.get("tg_pins","{}")).items()}
+    except Exception:
+        return {}
+def who(tok,frm,chat):
+    """The admin behind an update, or None (the update is then ignored without any reply)."""
+    if not frm or frm.get("is_bot") or not chat or chat.get("type")!="private":
+        return None
+    un=str(frm.get("username") or "").lower()
+    if not un or un not in admins():
+        return None
+    uid=int(frm["id"])
+    p=pins()
+    if un in p and p[un]!=uid:
+        A.audit("tg-denied","@%s id mismatch"%un)
+        return None
+    if un not in p:
+        p[un]=uid
+        A.put("tg_pins",json.dumps(p))
+    return {"tok":tok,"chat":int(chat["id"]),"uid":uid,"un":un,"mid":None,"toast":"","alert":False}
+def aud(ctx,ev,detail=""):
+    A.audit("tg-"+ev,"@%s %s"%(ctx["un"],detail))
+# ---------------- accounts ----------------
+def acc_rows():
+    now=int(time.time())
+    c=A.db()
+    out=[]
+    try:
+        for r in c.execute("SELECT * FROM accounts ORDER BY created DESC"):
+            st=A.calc(r,now)
+            cn=A.CONN.get(r["name"],{})
+            live=A.is_live(r["name"],r["proto"],st,cn.get("sess",0))
+            o={k:r[k] for k in ("name","proto","transport","tls","expires","quota","up","down","note","created","conn_limit","manual")}
+            o.update(status=st,live=live,conn=cn.get("n",0))
+            out.append(o)
+    finally:
+        c.close()
+    return out
+def get_acc(name):
+    if not A.NAME_RE.fullmatch(str(name or "")):
+        return None
+    for r in acc_rows():
+        if r["name"]==name:
+            return r
+    return None
+def kind_of(r):
+    s=PN.get(r["proto"],r["proto"])+" · "+TN.get(r["transport"],r["transport"])
+    if r["transport"] in ("ws","grpc","xhttp","dns") and not (r["proto"]=="ssh" and r["transport"]=="dns"):
+        s+=" · "+{"tls":"TLS","plain":"بدون TLS","both":"TLS + عادي"}.get(r["tls"],"")
+    return s
+def acc_label(r,flt=""):
+    used=r["up"]+r["down"]
+    if flt=="on":
+        u,d=A.speed_of(r["name"])
+        extra="↓ %s ↑ %s"%(fb(d)+"/s",fb(u)+"/s")
+    else:
+        extra=fb(used)+((" / "+fb(r["quota"])) if r["quota"] else "")
+    ico="🟢" if r["live"] else STE.get(r["status"],"⚪") if r["status"]!="active" else "⚪"
+    return "%s %s · %s · %s"%(ico,r["name"],PN.get(r["proto"],""),extra)
+def home():
+    rows=acc_rows()
+    on=sum(1 for r in rows if r["live"])
+    t="🛡 <b>لوحة isile</b> <code>v%s</code>\n🌐 <code>%s</code>\n\n👥 الحسابات: <b>%d</b> · 🟢 المتصلون الآن: <b>%d</b>\n\nاختر قسماً من الأزرار:"%(esc(A.VERSION),esc(A.host() or "—"),len(rows),on)
+    return t,kb([("📊 إحصائيات الخادم","s"),("👥 الحسابات","a")],[("🔌 API والاشتراك","k"),("🧩 البروتوكولات","c")],[("⚙️ إعدادات اللوحة","g"),("🛠 النظام","y")],[("🔒 قفل البوت","o")] if pw_on() else None)
+def lock_screen(note=""):
+    return "🔐 <b>البوت محمي بكلمة مرور</b>\n"+(note+"\n" if note else "")+"أرسل كلمة المرور للمتابعة.",None
+def stats_screen():
+    if "l" not in A.CPU:
+        A.cpu_pct()
+        A.cpu_cores()
+        time.sleep(0.6)
+    s,j=icall(A.stats,None,method="GET")
+    back=kb([("🔄 تحديث","s"),("🏠 الرئيسية","h")])
+    if s!=200:
+        return "❌ تعذّر قراءة الإحصائيات",back
+    rows=acc_rows()
+    cnt={k:sum(1 for r in rows if r["status"]==k) for k in STT}
+    on=sum(1 for r in rows if r["live"])
+    mp=100*j["mem_used"]/j["mem_total"] if j["mem_total"] else 0
+    dp=100*j["disk_used"]/j["disk_total"] if j["disk_total"] else 0
+    L=["📊 <b>إحصائيات الخادم</b>  <code>%s</code>"%fclock(),"",
+       "🖥 المعالج: <b>%s%%</b> (%d نواة)\n%s"%(j["cpu"],j["cores"],bar(j["cpu"])),
+       "🧠 الذاكرة: <b>%s</b> / %s (%d%%)\n%s"%(fb(j["mem_used"]),fb(j["mem_total"]),mp,bar(mp)),
+       "💽 القرص: <b>%s</b> / %s (%d%%)\n%s"%(fb(j["disk_used"]),fb(j["disk_total"]),dp,bar(dp)),
+       "⚖️ الحِمل: %s"%" · ".join("%.2f"%x for x in j["load"]),
+       "⏱ مدة التشغيل: %s"%fdur(j["uptime"]),
+       "🌐 الشبكة منذ الإقلاع: ↓ %s  ↑ %s"%(fb(j["net_rx"]),fb(j["net_tx"]))]
+    cap=j.get("cap_gb") or 0
+    if cap:
+        cp=100*j["month_used"]/(cap*A.GB)
+        L.append("📅 استهلاك الشهر: <b>%s</b> / %s GB (%d%%)\n%s"%(fb(j["month_used"]),fnum(cap),cp,bar(cp)))
+    else:
+        L.append("📅 استهلاك الشهر: <b>%s</b>"%fb(j["month_used"]))
+    d=j.get("days") or {}
+    if d.get("rx"):
+        t=d["today"]
+        vals=[d["rx"][i]+d["tx"][i] for i in range(max(0,t-7),t)]
+        L.append("📈 آخر %d أيام: %s  (اليوم %s)"%(len(vals),spark(vals),fb(vals[-1] if vals else 0)))
+    L+=["","👥 الحسابات: <b>%d</b> — 🟢 نشط %d · ⏸ معطّل %d · ⌛ منتهي %d · ⛔ تجاوز %d"%(len(rows),cnt["active"],cnt["disabled"],cnt["expired"],cnt["limit"]),
+        "🔗 المتصلون الآن: <b>%d</b> حساب"%on]
+    sv=[("✅" if v=="ok" else "⚠️" if v=="warn" else "⏸")+" "+SVN.get(k,k) for k,v in j["services"].items() if v!="bad"]
+    L+=["","🧩 الخدمات: "+" · ".join(sv)]
+    pt=[("✅" if p["listening"] else "❌")+" %s %d"%(PTN.get(p["k"],p["k"]),p["port"]) for p in j["ports"] if p["enabled"]]
+    if pt:
+        L.append("🔓 المنافذ: "+" · ".join(pt))
+    return "\n".join(L),back
+def acc_menu():
+    rows=acc_rows()
+    on=sum(1 for r in rows if r["live"])
+    cnt={k:sum(1 for r in rows if r["status"]==k) for k in STT}
+    t="👥 <b>الحسابات</b>\n\nالإجمالي: <b>%d</b> · 🟢 المتصلون الآن: <b>%d</b>\n🟢 نشط %d · ⏸ معطّل %d · ⌛ منتهي %d · ⛔ تجاوز %d"%(len(rows),on,cnt["active"],cnt["disabled"],cnt["expired"],cnt["limit"])
+    return t,kb([("➕ إنشاء حساب","n:start"),("🔎 بحث","l:s:0")],[("📋 الكل","l:all:0"),("🟢 المتصلون","l:on:0")],
+                [("SSH","l:ssh:0"),("VLESS","l:vless:0"),("VMess","l:vmess:0"),("Trojan","l:trojan:0")],
+                [("📈 الأعلى استهلاكاً","l:top:0"),("⚠️ تحتاج انتباه","l:warn:0")],[("🚫 غير النشطة","l:bad:0")],[("🏠 الرئيسية","h")])
+def acc_list(ctx,flt,page):
+    rows=acc_rows()
+    now=time.time()
+    q=SRCH.get(ctx["uid"],"").lower() if flt=="q" else ""
+    def keep(r):
+        used=r["up"]+r["down"]
+        if flt in PN:
+            return r["proto"]==flt
+        if flt=="on":
+            return r["live"]
+        if flt=="bad":
+            return r["status"]!="active"
+        if flt=="warn":
+            return r["status"]=="active" and ((r["expires"] and r["expires"]-now<3*86400) or (r["quota"] and used>=0.9*r["quota"]))
+        if flt=="q":
+            return q in r["name"] or q in (r["note"] or "").lower()
+        return True
+    sel=[r for r in rows if keep(r)]
+    if flt=="top":
+        sel.sort(key=lambda r:-(r["up"]+r["down"]))
+        sel=sel[:40]
+    titles={"all":"كل الحسابات","on":"المتصلون الآن","bad":"الحسابات غير النشطة","warn":"تحتاج انتباه (تنتهي خلال 3 أيام أو استهلكت 90%)","top":"الأعلى استهلاكاً","q":"نتائج البحث: "+esc(q)}
+    title=titles.get(flt) or PN.get(flt,flt)
+    pages=max(1,(len(sel)+PAGE-1)//PAGE)
+    page=min(max(page,0),pages-1)
+    chunk=sel[page*PAGE:(page+1)*PAGE]
+    nav=[]
+    if page>0:
+        nav.append(("◀️","l:%s:%d"%(flt,page-1)))
+    nav.append(("%d/%d"%(page+1,pages),"l:%s:%d"%(flt,page)))
+    if page<pages-1:
+        nav.append(("▶️","l:%s:%d"%(flt,page+1)))
+    t="👥 <b>%s</b> — %d حساب"%(title,len(sel))+("" if sel else "\n\nلا توجد حسابات مطابقة.")
+    return t,kb(*[[(acc_label(r,flt),"d:"+r["name"])] for r in chunk],nav if len(sel)>PAGE else None,[("◀️ الحسابات","a"),("🏠 الرئيسية","h")])
+def acc_detail(name):
+    r=get_acc(name)
+    if not r:
+        return "❌ الحساب غير موجود",kb([("◀️ الحسابات","a")])
+    used=r["up"]+r["down"]
+    L=["👤 <b>%s</b>  %s %s"%(esc(r["name"]),STE.get(r["status"],""),STT.get(r["status"],"")),"",
+       "🔌 النوع: %s"%esc(kind_of(r))]
+    if r["live"]:
+        u,d=A.speed_of(name)
+        L.append("📶 الاتصال: 🟢 متصل"+(" (%d جلسة)"%r["conn"] if r["proto"]=="ssh" and r["conn"] else "")+((" · ↓ %s/s ↑ %s/s"%(fb(d),fb(u))) if u+d else ""))
+    else:
+        L.append("📶 الاتصال: ⚪ غير متصل")
+    if r["quota"]:
+        p=100*used/r["quota"]
+        L.append("📦 الاستهلاك: <b>%s</b> / %s (%d%%)\n%s"%(fb(used),fb(r["quota"]),p,bar(p)))
+    else:
+        L.append("📦 الاستهلاك: <b>%s</b> (بلا حد)"%fb(used))
+    L.append("   ↓ %s · ↑ %s"%(fb(r["down"]),fb(r["up"])))
+    L.append("⏳ الانتهاء: "+(("%s (%s)"%(fdate(r["expires"]),left(r["expires"]))) if r["expires"] else "بلا انتهاء"))
+    if r["proto"]=="ssh":
+        L.append("👥 حد المتصلين: "+(str(r["conn_limit"]) if r["conn_limit"] else "بلا حد"))
+    L.append("🗓 أُنشئ: "+fdate(r["created"]))
+    if r["note"]:
+        L.append("📝 "+esc(r["note"]))
+    n=esc(name)
+    mk=kb([("▶️ تفعيل" if r["manual"] else "⏸ تعطيل","x:%s:tg"%name),("♻️ تصفير الاستهلاك","x:%s:rs"%name)],
+          [("📅 تجديد","x:%s:rn"%name),("📦 تعديل الحصة","x:%s:q"%name)],
+          [("👥 حد المتصلين","x:%s:cl"%name),("📝 ملاحظة","x:%s:nt"%name)] if r["proto"]=="ssh" else [("📝 ملاحظة","x:%s:nt"%name)],
+          [("🔑 كلمة مرور جديدة" if r["proto"] in ("ssh","trojan") else "🔑 UUID جديد","x:%s:rg"%name),("🔗 بيانات الاتصال","x:%s:nf"%name)],
+          [("🗑 حذف","x:%s:dl"%name)],[("🔄 تحديث","d:"+name),("◀️ القائمة","a")])
+    return "\n".join(L),mk
+def confirm(text,yes,no,label="✅ نعم، تابع"):
+    return text,kb([(label,yes),("❌ إلغاء",no)])
+def ask_text(ctx,k,a,back,err=""):
+    CONV[ctx["uid"]]={"k":k,"a":a,"back":back,"mid":ctx.get("mid"),"ts":time.time()}
+    return (("⚠️ "+err+"\n\n") if err else "")+PROMPTS[k],kb([("❌ إلغاء",back)])
+def acc_action(ctx,name,act,arg):
+    r=get_acc(name)
+    if not r:
+        ctx["toast"]="الحساب غير موجود"
+        ctx["alert"]=True
+        return acc_menu()
+    back="d:"+name
+    def edit_acc(body,ok):
+        s,j=icall(A.edit,body,name,method="PATCH")
+        if s>=400:
+            ctx["toast"]=etext(j)[2:]
+            ctx["alert"]=True
+        else:
+            ctx["toast"]=ok
+            aud(ctx,"account-edit","%s %s"%(name,",".join(sorted(body))))
+        return acc_detail(name)
+    if act=="tg":
+        return edit_acc({"manual":0 if r["manual"] else 1},"تم التفعيل" if r["manual"] else "تم التعطيل")
+    if act=="rs":
+        if not arg:
+            return confirm("♻️ تصفير استهلاك <b>%s</b> (%s)؟"%(esc(name),fb(r["up"]+r["down"])),"x:%s:rs:y"%name,back)
+        return edit_acc({"reset":1},"تم تصفير الاستهلاك")
+    if act=="rn":
+        if not arg:
+            cur=("الانتهاء الحالي: %s"%fdate(r["expires"])) if r["expires"] else "الحساب بلا انتهاء حالياً"
+            return "📅 <b>تجديد %s</b>\n%s\nيُضاف إلى تاريخ الانتهاء الحالي (أو من اليوم إن كان منتهياً):"%(esc(name),cur),kb(
+                [("+7 أيام","x:%s:rn:7"%name),("+30 يوماً","x:%s:rn:30"%name)],[("+90 يوماً","x:%s:rn:90"%name),("+365 يوماً","x:%s:rn:365"%name)],
+                [("♾ بلا انتهاء","x:%s:rn:0"%name),("✍️ عدد مخصص","x:%s:rn:c"%name)],[("◀️ رجوع",back)])
+        if arg[0]=="c":
+            return ask_text(ctx,"x_rn",name,back)
+        return renew(ctx,name,r,int(arg[0]),edit_acc)
+    if act=="q":
+        return ask_text(ctx,"x_q",name,back)
+    if act=="cl":
+        return ask_text(ctx,"x_cl",name,back)
+    if act=="nt":
+        return ask_text(ctx,"x_nt",name,back)
+    if act=="rg":
+        if not arg:
+            return confirm("🔑 توليد %s جديد لـ <b>%s</b>؟\nيتوقف القديم فوراً وعلى المستخدم أخذ البيانات الجديدة."%("UUID" if r["proto"] in ("vless","vmess") else "كلمة مرور",esc(name)),"x:%s:rg:y"%name,back)
+        s,j=icall(A.edit,{"regen":1},name,method="PATCH")
+        if s>=400:
+            ctx["toast"]=etext(j)[2:]
+            ctx["alert"]=True
+            return acc_detail(name)
+        aud(ctx,"account-regen",name)
+        ctx["toast"]="تم التوليد"
+        info_send(ctx,name)
+        return acc_detail(name)
+    if act=="dl":
+        if not arg:
+            return confirm("🗑 حذف <b>%s</b> نهائياً؟\nلا يمكن التراجع."%esc(name),"x:%s:dl:y"%name,back,"🗑 نعم، احذف")
+        s,j=icall(A.delete,None,name,method="DELETE")
+        if s>=400:
+            ctx["toast"]=etext(j)[2:]
+            ctx["alert"]=True
+            return acc_detail(name)
+        aud(ctx,"account-delete",name)
+        ctx["toast"]="تم الحذف"
+        return acc_menu()
+    if act=="nf":
+        info_send(ctx,name)
+        ctx["toast"]="أُرسلت بيانات الاتصال"
+        return None
+    return acc_detail(name)
+def renew(ctx,name,r,days,edit_acc):
+    if days==0:
+        return edit_acc({"expires":0},"أصبح بلا انتهاء")
+    now=int(time.time())
+    base=r["expires"] if r["expires"] and r["expires"]>now else now
+    new=base+days*86400
+    if new>now+3650*86400:
+        ctx["toast"]="التاريخ يتجاوز 10 سنوات"
+        ctx["alert"]=True
+        return acc_detail(name)
+    return edit_acc({"expires":new},"ينتهي الآن في "+fdate(new))
+def info_send(ctx,name):
+    s,j=icall(A.info,None,name,method="GET")
+    if s!=200:
+        return
+    parts=[]
+    cur="🔗 <b>بيانات اتصال %s</b>\n⚠️ سرّية: لا تشاركها إلا مع صاحب الحساب."%esc(name)
+    for it in j.get("items",[]):
+        v=str(it.get("value",""))
+        if not v:
+            continue
+        blk="\n\n<b>%s</b>\n<code>%s</code>"%(esc(IL.get(it.get("k"),it.get("k"))),esc(v[:900]))
+        if len(cur)+len(blk)>3600:
+            parts.append(cur)
+            cur=""
+        cur+=blk
+    parts.append(cur)
+    for i,p in enumerate(parts):
+        send(ctx["tok"],ctx["chat"],p,kb([("🗑 حذف هذه الرسالة","e")]))
+    aud(ctx,"account-info",name)
+# ---------------- create account wizard ----------------
+def tls_for(proto,tr):
+    if proto=="ssh":
+        if tr in ("udp","direct","dns","slowdns"):
+            c=["plain"]
+        elif tr=="ssl":
+            c=["tls"] if A.tls_on() else []
+        else:
+            c=["both","tls","plain"] if A.tls_on() else ["plain"]
+    else:
+        c=["tls","plain"] if A.tls_on() else ["plain"]
+    for m in c:
+        if not A.keys_denied(A.acct_keys(proto,tr,m)):
+            return m
+    return None
+def wiz_summary(w):
+    return "➕ <b>إنشاء حساب</b>\n\n🔌 النوع: %s\n👤 الاسم: <code>%s</code>\n⏳ المدة: %s\n📦 الحصة: %s%s"%(
+        esc(PN[w["proto"]]+" · "+TN.get(w["transport"],"")),esc(w["name"]),("%d يوم"%w["days"]) if w["days"] else "بلا انتهاء",
+        ("%s GB"%fnum(w["quota"])) if w["quota"] else "بلا حد",
+        ("\n👥 حد المتصلين: %s"%(w["limit"] or "بلا حد")) if w["proto"]=="ssh" else "")
+def wiz_name_screen():
+    return "➕ <b>إنشاء حساب</b>\n\nاختر اسم الحساب:",kb([("🎲 اسم عشوائي","n:rn"),("✍️ كتابة اسم","n:nm")],[("❌ إلغاء","a")])
+def wiz_days_screen():
+    return "⏳ <b>مدة الحساب</b>",kb([("7 أيام","n:d:7"),("30 يوماً","n:d:30"),("90 يوماً","n:d:90")],[("365 يوماً","n:d:365"),("♾ بلا انتهاء","n:d:0")],[("✍️ عدد أيام مخصص","n:dc")],[("❌ إلغاء","a")])
+def wiz_quota_screen():
+    return "📦 <b>حصة الترافيك</b>",kb([("♾ بلا حد","n:q:0"),("5 GB","n:q:5"),("10 GB","n:q:10")],[("50 GB","n:q:50"),("100 GB","n:q:100")],[("✍️ حصة مخصصة","n:qc")],[("❌ إلغاء","a")])
+def wiz_limit_screen():
+    return "👥 <b>حد المتصلين معاً</b>",kb([("♾ بلا حد","n:c:0"),("1","n:c:1"),("2","n:c:2"),("3","n:c:3")],[("✍️ رقم مخصص","n:cc")],[("❌ إلغاء","a")])
+def wiz_confirm_screen(w):
+    return wiz_summary(w),kb([("✅ إنشاء الحساب","n:ok")],[("❌ إلغاء","a")])
+def wiz_next(w):
+    """The screen of the first missing step."""
+    if "proto" not in w:
+        return "➕ <b>إنشاء حساب</b>\n\nاختر نوع الحساب:",kb([("SSH","n:p:ssh"),("VLESS","n:p:vless")],[("VMess","n:p:vmess"),("Trojan","n:p:trojan")],[("❌ إلغاء","a")])
+    if "transport" not in w:
+        trs=("ws","ssl","direct","udp","dns","slowdns") if w["proto"]=="ssh" else ("ws","grpc","xhttp","dns")
+        ok=[t for t in trs if tls_for(w["proto"],t)]
+        if not ok:
+            return "⚠️ لا توجد تركيبة مفعّلة لهذا النوع. فعّلها من قسم 🧩 البروتوكولات.",kb([("◀️ رجوع","n:start")],[("❌ إلغاء","a")])
+        rows=[ok[i:i+2] for i in range(0,len(ok),2)]
+        return "➕ <b>إنشاء حساب %s</b>\n\nاختر طريقة الاتصال:"%PN[w["proto"]],kb(*[[(TN[t],"n:t:"+t) for t in r] for r in rows],[("❌ إلغاء","a")])
+    if "name" not in w:
+        return wiz_name_screen()
+    if "days" not in w:
+        return wiz_days_screen()
+    if "quota" not in w:
+        return wiz_quota_screen()
+    if w["proto"]=="ssh" and "limit" not in w:
+        return wiz_limit_screen()
+    return wiz_confirm_screen(w)
+def wiz(ctx,p):
+    uid=ctx["uid"]
+    st=p[0] if p else "start"
+    if st=="start":
+        WIZ[uid]={}
+    w=WIZ.get(uid)
+    if w is None:
+        return acc_menu()
+    try:
+        if st=="p":
+            w.clear()
+            w["proto"]=p[1] if p[1] in PN else "ssh"
+        elif st=="t":
+            m=tls_for(w["proto"],p[1])
+            if not m:
+                ctx["toast"]="هذه التركيبة غير متاحة"
+                ctx["alert"]=True
+            else:
+                w["transport"]=p[1]
+                w["tls"]=m
+        elif st=="rn":
+            for _ in range(20):
+                n="u"+"".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(7))
+                if not get_acc(n):
+                    w["name"]=n
+                    break
+        elif st=="nm":
+            return ask_text(ctx,"w_name",None,"n:x")
+        elif st=="d":
+            w["days"]=int(p[1])
+        elif st=="dc":
+            return ask_text(ctx,"w_days",None,"n:x")
+        elif st=="q":
+            w["quota"]=float(p[1])
+        elif st=="qc":
+            return ask_text(ctx,"w_quota",None,"n:x")
+        elif st=="c":
+            w["limit"]=int(p[1])
+        elif st=="cc":
+            return ask_text(ctx,"w_limit",None,"n:x")
+        elif st=="ok":
+            return wiz_create(ctx,w)
+    except (ValueError,IndexError):
+        pass
+    return wiz_next(w)
+def wiz_create(ctx,w):
+    uid=ctx["uid"]
+    if not all(k in w for k in ("proto","transport","name","days","quota")):
+        return wiz_next(w)
+    body={"proto":w["proto"],"name":w["name"],"days":w["days"],"quota_gb":w["quota"],"conn_limit":w.get("limit",0),"transport":w["transport"],"tls":w["tls"],"note":""}
+    s,j=icall(A.create,body)
+    if s>=400:
+        ctx["toast"]=etext(j)[2:]
+        ctx["alert"]=True
+        if j.get("error") in ("name_taken","bad_name","name_reserved"):
+            w.pop("name",None)
+        return wiz_next(w)
+    WIZ.pop(uid,None)
+    aud(ctx,"account-create","%s %s"%(w["name"],w["proto"]))
+    ctx["toast"]="✅ تم إنشاء الحساب"
+    return acc_detail(w["name"])
+def wiz_text(ctx,k,text):
+    w=WIZ.setdefault(ctx["uid"],{})
+    if k=="w_name":
+        n=text.strip().lower()
+        if not A.NAME_RE.fullmatch(n):
+            return ask_text(ctx,k,None,"n:x","الاسم غير صالح")
+        if n in A.RESERVED or get_acc(n):
+            return ask_text(ctx,k,None,"n:x","الاسم مستخدم")
+        w["name"]=n
+    else:
+        try:
+            v=float(text.replace(",","."))
+        except ValueError:
+            return ask_text(ctx,k,None,"n:x","أرسل رقماً")
+        if k=="w_days":
+            if not 0<=v<=3650:
+                return ask_text(ctx,k,None,"n:x","من 0 إلى 3650")
+            w["days"]=int(v)
+        elif k=="w_quota":
+            if not 0<=v<=100000:
+                return ask_text(ctx,k,None,"n:x","من 0 إلى 100000")
+            w["quota"]=v
+        else:
+            if not 0<=v<=A.CONN_MAX:
+                return ask_text(ctx,k,None,"n:x","من 0 إلى %d"%A.CONN_MAX)
+            w["limit"]=int(v)
+    return wiz_next(w)
+# ---------------- protocols / combinations ----------------
+def combo_screen():
+    ci=A.combo_info()
+    L=["🧩 <b>البروتوكولات والتركيبات</b>","","🟢 مفعّلة وجاهزة · 🔴 أوقفتها · ⚪ غير متاحة (غير مثبتة أو تحتاج نطاقاً)","اضغط تركيبة لتفعيلها أو تعطيلها. التعطيل يمنع إنشاء حسابات جديدة بها."]
+    btn=[]
+    for i,c in enumerate(ci):
+        ico="🟢" if c["enabled"] and c["avail"] else "🔴" if not c["enabled"] else "⚪"
+        btn.append((ico+" "+CLB.get(c["p"],c["p"])+" · "+MLB.get(c["m"],c["m"]),"c:t:%d"%i))
+    rows=[btn[i:i+2] for i in range(0,len(btn),2)]
+    return "\n".join(L),kb(*rows,[("🏠 الرئيسية","h")])
+def combo_route(ctx,p):
+    if not p:
+        return combo_screen()
+    ci=A.combo_info()
+    try:
+        c=ci[int(p[1])]
+    except (ValueError,IndexError):
+        return combo_screen()
+    name=CLB.get(c["p"],c["p"])+" · "+MLB.get(c["m"],c["m"])
+    if p[0]=="t":
+        if c["why"]=="not_installed":
+            ctx["toast"]=WHY["not_installed"]
+            ctx["alert"]=True
+            return combo_screen()
+        if c["enabled"]:
+            return confirm("🔴 تعطيل <b>%s</b>؟\nلن يمكن إنشاء حسابات جديدة بها، وتُوقف خدمتها إن لم تبق تركيبة أخرى تستخدمها."%esc(name),"c:y:%s"%p[1],"c")
+        p=["y",p[1]]
+    if p[0]=="y":
+        s,j=icall(A.combo_set,{"key":c["k"],"enabled":not c["enabled"]})
+        if s>=400:
+            ctx["toast"]=etext(j)[2:]
+            ctx["alert"]=True
+        else:
+            aud(ctx,"combo","%s %s"%(c["k"],"off" if c["enabled"] else "on"))
+            ctx["toast"]=("عُطّلت: " if c["enabled"] else "فُعّلت: ")+name
+            n=[x for x in A.combo_info() if x["k"]==c["k"]]
+            if n and n[0]["enabled"] and n[0]["why"] in WHY and WHY[n[0]["why"]]:
+                ctx["toast"]+=" — "+WHY[n[0]["why"]]
+    return combo_screen()
+# ---------------- API links ----------------
+def api_snap():
+    return icall(apisub.admin_get,None,method="GET")[1]
+def api_screen():
+    s=api_snap()
+    L=["🔌 <b>API ورابط الاشتراك</b>","","API: %s · الاشتراك: %s"%("🟢 مفعّل" if s.get("api_on") else "🔴 معطّل","🟢 مفعّل" if s.get("sub_on") else "🔴 معطّل")]
+    rows=[[("🔴 تعطيل API" if s.get("api_on") else "🟢 تفعيل API","k:a:%d"%(0 if s.get("api_on") else 1)),("🔴 تعطيل الاشتراك" if s.get("sub_on") else "🟢 تفعيل الاشتراك","k:u:%d"%(0 if s.get("sub_on") else 1))]]
+    if s.get("api_on"):
+        L.append("روابط API: <b>%d</b>"%len(s["keys"]))
+        for k in s["keys"]:
+            rows.append([("%s %s · %d طلب"%("🔗" if k["enabled"] else "⏸",k["name"],k["hits"]),"k:K:"+k["id"])])
+        rows.append([("➕ إضافة رابط API","k:new")])
+    L.append("\nℹ️ إعداد الكونفيجات التي تصل كل رابط يتم من اللوحة.")
+    return "\n".join(L),kb(*rows,[("🏠 الرئيسية","h")])
+def key_screen(kid):
+    s=api_snap()
+    k=next((x for x in s.get("keys",[]) if x["id"]==kid),None)
+    if not k:
+        return api_screen()
+    last=fdate(k["last"]) if k["last"] else "لم يُستخدم"
+    L=["🔗 <b>%s</b> %s"%(esc(k["name"]),"🟢" if k["enabled"] else "⏸ متوقف"),"","<code>%s</code>"%esc(k["url"]),"",
+       "📈 الطلبات: %d · آخر استخدام: %s"%(k["hits"],last),"📦 الكونفيجات المرسلة: %d"%k["configs"],
+       "🧱 البنية: %s"%("JSON" if k["structure"]=="json" else "روابط"),
+       "🔒 التشفير: %s"%("مفعّل" if k["enc_on"] else "معطّل"),"🔑 كلمة المرور: %s"%("مفعّلة" if k["pw_on"] else "معطّلة")]
+    i=kid
+    mk=kb([("▶️ تشغيل" if not k["enabled"] else "⏸ إيقاف","k:K:%s:en"%i),("✏️ تسمية","k:K:%s:nm"%i)],
+          [("🧱 البنية: "+("روابط" if k["structure"]=="json" else "JSON"),"k:K:%s:st"%i)],
+          [("🔒 التشفير","k:K:%s:ek"%i),("🔑 كلمة المرور","k:K:%s:pw"%i)],
+          [("🔄 رابط جديد","k:K:%s:rg"%i),("🗑 حذف","k:K:%s:dl"%i)],[("◀️ API","k"),("🏠","h")])
+    return "\n".join(L),mk
+def secret_msg(ctx,title,val,note):
+    send(ctx["tok"],ctx["chat"],"%s\n<code>%s</code>\n\n%s"%(title,esc(val),note),kb([("🗑 حذف هذه الرسالة","e")]))
+def api_route(ctx,p):
+    if not p:
+        return api_screen()
+    k=p[0]
+    def done(s,j,ok,back):
+        if s>=400:
+            ctx["toast"]=etext(j)[2:]
+            ctx["alert"]=True
+        else:
+            ctx["toast"]=ok
+        return back
+    if k in ("a","u"):
+        s,j=icall(apisub.admin_settings,{"api_on" if k=="a" else "sub_on":p[1]=="1"})
+        aud(ctx,"api-settings","%s=%s"%(k,p[1]))
+        done(s,j,"تم",None)
+        return api_screen()
+    if k=="new":
+        s,j=icall(apisub.key_new,{})
+        aud(ctx,"api-key-new")
+        done(s,j,"أُضيف رابط جديد",None)
+        return api_screen()
+    if k!="K" or len(p)<2:
+        return api_screen()
+    kid=p[1]
+    if not apisub.ID_RE.fullmatch(kid):
+        return api_screen()
+    act=p[2] if len(p)>2 else ""
+    snap=api_snap()
+    key=next((x for x in snap.get("keys",[]) if x["id"]==kid),None)
+    if not key:
+        return api_screen()
+    back="k:K:"+kid
+    def patch(body,ok):
+        s,j=icall(apisub.key_edit,body,kid,method="PATCH")
+        aud(ctx,"api-key-edit","%s %s"%(key["name"],",".join(sorted(x for x in body if x not in ("password","enc_key")))))
+        done(s,j,ok,None)
+        return key_screen(kid)
+    if act=="":
+        return key_screen(kid)
+    if act=="en":
+        return patch({"enabled":not key["enabled"]},"تم")
+    if act=="nm":
+        return ask_text(ctx,"k_name",kid,back)
+    if act=="st":
+        return patch({"structure":"links" if key["structure"]=="json" else "json"},"تم تغيير البنية")
+    if act=="ek":
+        if len(p)==3:
+            rows=[[("🎲 توليد مفتاح عشوائي","k:K:%s:ek:g"%kid),("✍️ إدخال مفتاح","k:K:%s:ek:m"%kid)]]
+            if key["enc_on"]:
+                rows.append([("🚫 تعطيل التشفير","k:K:%s:ek:o"%kid)])
+            elif key["enc_key"]:
+                rows.append([("🔒 تفعيل بالمفتاح المحفوظ","k:K:%s:ek:e"%kid)])
+            return "🔒 <b>تشفير بيانات الرابط</b> (AES-256-GCM)\nالحالة: %s\nالتطبيق المستقبِل يحتاج المفتاح نفسه، وتغيير المفتاح يوقف فك التشفير في التطبيقات التي تحمل القديم."%("مفعّل" if key["enc_on"] else "معطّل"),kb(*rows,[("◀️ رجوع",back)])
+        a=p[3]
+        if a=="g":
+            ek=secrets.token_urlsafe(18)
+            r=patch({"enc_key":ek,"enc_on":True},"فُعّل التشفير")
+            secret_msg(ctx,"🔒 مفتاح التشفير الجديد لـ <b>%s</b>"%esc(key["name"]),ek,"احفظه الآن وضعه في التطبيق ثم احذف الرسالة.")
+            return r
+        if a=="m":
+            return ask_text(ctx,"k_ek",kid,back)
+        if a=="o":
+            return patch({"enc_on":False},"عُطّل التشفير")
+        if a=="e":
+            return patch({"enc_on":True},"فُعّل التشفير")
+    if act=="pw":
+        if len(p)==3:
+            rows=[[("🎲 توليد كلمة مرور","k:K:%s:pw:g"%kid),("✍️ إدخال كلمة مرور","k:K:%s:pw:m"%kid)]]
+            if key["pw_on"]:
+                rows.append([("🚫 تعطيل كلمة المرور","k:K:%s:pw:o"%kid)])
+            return "🔑 <b>كلمة مرور الرابط</b>\nالحالة: %s\nلا يرسل الرابط أي بيانات قبل أن يرسل التطبيق كلمة المرور الصحيحة، ويُحظر العنوان مؤقتاً بعد %d محاولات خاطئة."%("مفعّلة" if key["pw_on"] else "معطّلة",apisub.PW_TRIES),kb(*rows,[("◀️ رجوع",back)])
+        a=p[3]
+        if a=="g":
+            pw="".join(secrets.choice(A.ALNUM) for _ in range(12))
+            r=patch({"password":pw,"pw_on":True},"فُعّلت كلمة المرور")
+            secret_msg(ctx,"🔑 كلمة مرور <b>%s</b>"%esc(key["name"]),pw,"احفظها الآن ثم احذف الرسالة؛ لا تُعرض مرة أخرى.")
+            return r
+        if a=="m":
+            return ask_text(ctx,"k_pw",kid,back)
+        if a=="o":
+            return patch({"pw_on":False},"عُطّلت كلمة المرور")
+    if act=="rg":
+        if len(p)==3:
+            return confirm("🔄 رابط جديد لـ <b>%s</b>؟\nيتوقف الرابط القديم فوراً وتحتاج التطبيقات الرابط الجديد."%esc(key["name"]),"k:K:%s:rg:y"%kid,back)
+        return patch({"regen":True},"تم توليد رابط جديد")
+    if act=="dl":
+        if len(p)==3:
+            return confirm("🗑 حذف الرابط <b>%s</b> نهائياً؟"%esc(key["name"]),"k:K:%s:dl:y"%kid,back,"🗑 نعم، احذف")
+        s,j=icall(apisub.key_del,None,kid)
+        aud(ctx,"api-key-delete",key["name"])
+        done(s,j,"تم الحذف",None)
+        return api_screen()
+    return key_screen(kid)
+def api_text(ctx,k,kid,text):
+    body={"k_name":{"name":text[:40]},"k_ek":{"enc_key":text,"enc_on":True},"k_pw":{"password":text,"pw_on":True}}[k]
+    s,j=icall(apisub.key_edit,body,kid,method="PATCH")
+    if s>=400:
+        return ask_text(ctx,k,kid,"k:K:"+kid,etext(j)[2:])
+    aud(ctx,"api-key-edit",k)
+    ctx["toast"]="تم الحفظ"
+    return key_screen(kid)
+# ---------------- panel settings ----------------
+def set_screen():
+    s=A.gets("cap_gb","cap_basis","conn_mode","public_page","public_token","banner_on")
+    m=A.month_info()
+    cap=float(s.get("cap_gb") or 0)
+    basis=s.get("cap_basis","total")
+    cm=s.get("conn_mode","ips")
+    cm=cm if cm in A.CONN_MODES else "ips"
+    pub=s.get("public_page","0")=="1"
+    tokm=s.get("public_token","0")=="1"
+    bn=s.get("banner_on","1")=="1"
+    L=["⚙️ <b>إعدادات اللوحة</b>","",
+       "📅 السقف الشهري: <b>%s</b> · الأساس: %s\n   المستهلك: %s"%((fnum(cap)+" GB") if cap else "بلا سقف","الصادر فقط" if basis=="out" else "الصادر + الوارد",fb(m["month_used"])),
+       "🔢 عدّ المتصلين: <b>%s</b>"%CMODES.get(cm,cm),
+       "🌐 صفحة الحساب العامة: %s%s"%("🟢 مفعّلة" if pub else "🔴 معطّلة",(" · الرابط: "+("بالرمز" if tokm else "بالاسم")) if pub else ""),
+       "📢 رسالة ترحيب SSH: %s"%("🟢 مفعّلة" if bn else "🔴 معطّلة"),
+       "","ℹ️ المظهر والأمان والنطاق والمنفذ وإعادة الضبط والحذف من اللوحة نفسها."]
+    return "\n".join(L),kb([("✏️ السقف الشهري","g:cap"),("📐 اجعل الأساس: "+("الإجمالي" if basis=="out" else "الصادر فقط"),"g:basis:"+("total" if basis=="out" else "out"))],
+        [("🔢 طريقة عدّ المتصلين","g:cm")],
+        [("🌐 الصفحة العامة: "+("تعطيل" if pub else "تفعيل"),"g:pub:%d"%(0 if pub else 1)),("🔑 اجعل الرابط "+("بالاسم" if tokm else "بالرمز"),"g:tok:%d"%(0 if tokm else 1))],
+        [("📢 رسالة الترحيب: "+("تعطيل" if bn else "تفعيل"),"g:bn:%d"%(0 if bn else 1))],[("🏠 الرئيسية","h")])
+def set_apply(ctx,body,ok):
+    s,j=icall(A.settings_set,body)
+    if s>=400:
+        ctx["toast"]=etext(j)[2:]
+        ctx["alert"]=True
+    else:
+        ctx["toast"]=ok
+        aud(ctx,"settings",",".join(sorted(body)))
+def set_route(ctx,p):
+    if not p:
+        return set_screen()
+    k=p[0]
+    if k=="cap":
+        return ask_text(ctx,"g_cap",None,"g")
+    if k=="basis":
+        set_apply(ctx,{"cap_basis":p[1]},"تم")
+    elif k=="pub":
+        set_apply(ctx,{"public_page":p[1]=="1"},"تم")
+    elif k=="tok":
+        set_apply(ctx,{"public_token":p[1]=="1"},"تم")
+    elif k=="bn":
+        set_apply(ctx,{"banner_on":p[1]=="1"},"تم")
+    elif k=="cm":
+        if len(p)==1:
+            cur=A.get("conn_mode","ips")
+            return "🔢 <b>طريقة عدّ المتصلين</b>\nتحدد ما يُحتسب كاتصال لحدّ المتصلين في حسابات SSH.",kb(*[[(("✅ " if cur==m else "")+CMODES[m],"g:cm:"+m)] for m in A.CONN_MODES],[("◀️ رجوع","g")])
+        set_apply(ctx,{"conn_mode":p[1]},"تم")
+    return set_screen()
+# ---------------- system ----------------
+def sys_screen():
+    s,j=icall(A.latest_version,None,method="GET")
+    repo,b=A.repo_info()
+    ch=A.channel_of(b)
+    st=j.get("stable") or "—"
+    lt=j.get("latest") or "—"
+    busy=A.job_busy()
+    L=["🛠 <b>النظام</b>","","الإصدار الحالي: <code>%s</code> (%s)"%(esc(A.VERSION),"المستقر" if ch=="stable" else "العام"),"آخر مستقر: <code>%s</code>"%esc(st),"آخر عام: <code>%s</code>"%esc(lt)]
+    if busy:
+        L.append("\n⏳ توجد عملية تحديث أو تثبيت جارية الآن.")
+    L.append("\nℹ️ إعادة الضبط والحذف والأمان تحتاج الدخول إلى اللوحة.")
+    return "\n".join(L),kb([("🔄 إعادة تشغيل اللوحة","y:rs")],[("⬆️ تحديث اللوحة","y:up")],[("🔃 تحديث الشاشة","y"),("🏠 الرئيسية","h")])
+def set_notice(ctx,kind):
+    with NL:
+        A.put("tg_notice",json.dumps({"chat":ctx["chat"],"kind":kind,"ver":A.VERSION,"ts":int(time.time())}))
+    threading.Thread(target=job_watch,args=(ctx["tok"],ctx["chat"],kind),daemon=True).start()
+def take_notice():
+    with NL:
+        n=A.get("tg_notice","")
+        if not n:
+            return None
+        A.put("tg_notice","")
+    try:
+        return json.loads(n)
+    except ValueError:
+        return None
+def read_rc():
+    try:
+        with open(A.RCF) as f:
+            return int(f.read().strip() or 1)
+    except (OSError,ValueError):
+        return 1
+def consume_job():
+    for f in (A.JOBF,A.RCF):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+def job_text(kind,n,rc):
+    if kind=="update":
+        if rc==0 or A.VERSION!=n.get("ver"):
+            return "✅ <b>اكتمل التحديث</b>\nالإصدار: <code>%s</code> ← <code>%s</code>"%(esc(n.get("ver","?")),esc(A.VERSION))
+        if rc is not None:
+            return "❌ <b>فشل التحديث</b> (رمز %s)\nتفاصيل السجل في اللوحة ← النظام ← السجلات ← التثبيت."%rc
+        return "ℹ️ اللوحة تعمل الآن بالإصدار <code>%s</code>"%esc(A.VERSION)
+    return "✅ <b>أُعيد تشغيل اللوحة</b> وهي تعمل الآن (<code>%s</code>)"%esc(A.VERSION)
+def job_watch(tok,chat,kind):
+    """Reports the end of a restart/update that did not restart this very process (a failed update, for example)."""
+    end=time.time()+900
+    while time.time()<end:
+        time.sleep(3)
+        if os.path.exists(A.RCF):
+            rc=read_rc()
+            n=take_notice()
+            consume_job()
+            if n:
+                try:
+                    send(tok,chat,job_text(kind,n,rc),kb([("🏠 الرئيسية","h")]))
+                except TgErr:
+                    pass
+            return
+def notice_boot():
+    n=A.get("tg_notice","")
+    if not n:
+        return
+    try:
+        j=json.loads(n)
+        kind=j.get("kind","restart")
+    except ValueError:
+        take_notice()
+        return
+    rc=None
+    end=time.time()+(90 if kind=="update" else 25)
+    while time.time()<end:
+        if os.path.exists(A.RCF):
+            rc=read_rc()
+            break
+        if not os.path.exists(A.JOBF):
+            break
+        time.sleep(2)
+    j=take_notice()
+    if not j:
+        return
+    if rc is not None:
+        consume_job()
+    tok=A.get("tg_token","")
+    if not TOKEN_RE.fullmatch(tok):
+        return
+    try:
+        send(tok,int(j["chat"]),job_text(kind,j,rc),kb([("🏠 الرئيسية","h")]))
+    except Exception:
+        pass
+def sys_route(ctx,p):
+    if not p:
+        return sys_screen()
+    k=p[0]
+    if k=="rs":
+        if len(p)==1:
+            if A.job_busy():
+                ctx["toast"]=ERR["busy"]
+                ctx["alert"]=True
+                return sys_screen()
+            return confirm("🔄 إعادة تشغيل اللوحة وخدماتها؟\nتنقطع الاتصالات لثوانٍ وسأرسل لك رسالة عند العودة.","y:rs:y","y")
+        s,j=icall(A.sys_restart)
+        if s>=400:
+            ctx["toast"]=etext(j)[2:]
+            ctx["alert"]=True
+            return sys_screen()
+        aud(ctx,"system-restart")
+        set_notice(ctx,"restart")
+        return "⏳ <b>جارٍ إعادة التشغيل…</b>\nسأخبرك عندما تعود اللوحة.",None
+    if k=="up":
+        if len(p)==1:
+            if A.job_busy():
+                ctx["toast"]=ERR["busy"]
+                ctx["alert"]=True
+                return sys_screen()
+            s,j=icall(A.latest_version,None,method="GET")
+            return "⬆️ <b>تحديث اللوحة</b>\nالإصدار الحالي: <code>%s</code>\nاختر القناة:"%esc(A.VERSION),kb([("🛡 مستقر · %s"%(j.get("stable") or "—"),"y:up:stable")],[("🧪 عام · %s"%(j.get("latest") or "—"),"y:up:latest")],[("◀️ رجوع","y")])
+        ch=p[1]
+        if ch not in ("stable","latest"):
+            return sys_screen()
+        if len(p)==2:
+            return confirm("⬆️ تحديث اللوحة من القناة <b>%s</b>؟\nتبقى الحسابات والإعدادات، وتنقطع الاتصالات لثوانٍ، وسأخبرك بالنتيجة."%("المستقرة" if ch=="stable" else "العامة"),"y:up:%s:y"%ch,"y")
+        s,j=icall(A.sys_update,{"channel":ch})
+        if s>=400:
+            ctx["toast"]=etext(j)[2:]
+            ctx["alert"]=True
+            return sys_screen()
+        aud(ctx,"system-update",ch)
+        set_notice(ctx,"update")
+        return "⏳ <b>جارٍ التحديث…</b>\nقد يستغرق دقيقة أو أكثر، وسأخبرك عند الانتهاء.",None
+    return sys_screen()
+# ---------------- dispatch ----------------
+def route_cb(ctx,d):
+    p=d.split(":")
+    k=p[0]
+    uid=ctx["uid"]
+    CONV.pop(uid,None)
+    if k!="n":
+        WIZ.pop(uid,None)
+    if k=="s":
+        return stats_screen()
+    if k=="a":
+        return acc_menu()
+    if k=="l":
+        if p[1]=="s":
+            return ask_text(ctx,"search",None,"a")
+        return acc_list(ctx,p[1],int(p[2]))
+    if k=="d":
+        return acc_detail(p[1])
+    if k=="x":
+        return acc_action(ctx,p[1],p[2],p[3:])
+    if k=="n":
+        if p[1]=="x":
+            return wiz_next(WIZ.setdefault(uid,{}))
+        return wiz(ctx,p[1:])
+    if k=="k":
+        return api_route(ctx,p[1:])
+    if k=="c":
+        return combo_route(ctx,p[1:])
+    if k=="g":
+        return set_route(ctx,p[1:])
+    if k=="y":
+        return sys_route(ctx,p[1:])
+    if k=="o":
+        revoke(uid)
+        return lock_screen("تم قفل البوت.")
+    if k=="e":
+        delmsg(ctx["tok"],ctx["chat"],ctx["mid"])
+        ctx["mid"]=None
+        return None
+    return home()
+def text_in(ctx,cv,text):
+    k=cv["k"]
+    a=cv.get("a")
+    uid=ctx["uid"]
+    if k=="search":
+        SRCH[uid]=text[:40]
+        return acc_list(ctx,"q",0)
+    if k.startswith("w_"):
+        return wiz_text(ctx,k,text)
+    if k.startswith("k_"):
+        return api_text(ctx,k,a,text)
+    if k=="x_nt":
+        s,j=icall(A.edit,{"note":"" if text.strip()=="-" else text.strip()[:100]},a,method="PATCH")
+        ctx["toast"]="تم الحفظ"
+        return acc_detail(a)
+    if k in ("x_rn","x_q","x_cl","g_cap"):
+        try:
+            v=float(text.replace(",","."))
+        except ValueError:
+            return ask_text(ctx,k,a,cv["back"],"أرسل رقماً")
+        if k=="x_rn":
+            r=get_acc(a)
+            if not r or not 0<=v<=3650:
+                return ask_text(ctx,k,a,cv["back"],"من 0 إلى 3650")
+            def e(body,ok):
+                s,j=icall(A.edit,body,a,method="PATCH")
+                aud(ctx,"account-edit",a)
+                return acc_detail(a)
+            return renew(ctx,a,r,int(v),e)
+        if k=="g_cap":
+            set_apply(ctx,{"cap_gb":v},"تم")
+            return set_screen()
+        s,j=icall(A.edit,{"quota_gb" if k=="x_q" else "conn_limit":v},a,method="PATCH")
+        if s>=400:
+            return ask_text(ctx,k,a,cv["back"],etext(j)[2:])
+        aud(ctx,"account-edit","%s %s"%(a,k))
+        return acc_detail(a)
+    return home()
+def try_login(ctx,text):
+    uid=ctx["uid"]
+    now=time.time()
+    f=PWF.get(uid,[0,now])
+    if now-f[1]>900:
+        f=[0,now]
+    if f[0]>=5:
+        show(ctx,*lock_screen("⛔ محاولات كثيرة، حاول بعد %d دقيقة."%max(1,int((900-(now-f[1]))//60)+1)))
+        return
+    if check_password_hash(A.get("tg_pw_hash",""),text):
+        PWF.pop(uid,None)
+        m=auth_map()
+        m[str(uid)]=int(now)+pw_ttl()
+        auth_save()
+        aud(ctx,"login")
+        ctx["mid"]=None
+        show(ctx,*home())
+        return
+    PWF[uid]=[f[0]+1,f[1]]
+    aud(ctx,"login-failed")
+    show(ctx,*lock_screen("❌ كلمة المرور غير صحيحة (%d/5)."%(f[0]+1)))
+def on_message(tok,m):
+    ctx=who(tok,m.get("from"),m.get("chat"))
+    if not ctx:
+        return
+    text=(m.get("text") or "").strip()
+    mid=m.get("message_id")
+    uid=ctx["uid"]
+    if not text:
+        return
+    if pw_on() and not authed(uid):
+        if text.startswith("/"):
+            show(ctx,*lock_screen())
+            return
+        delmsg(tok,ctx["chat"],mid)
+        try_login(ctx,text)
+        return
+    cv=CONV.get(uid)
+    if text.startswith("/") or not cv or time.time()-cv["ts"]>600:
+        CONV.pop(uid,None)
+        WIZ.pop(uid,None)
+        show(ctx,*home())
+        return
+    CONV.pop(uid,None)
+    delmsg(tok,ctx["chat"],mid)
+    ctx["mid"]=cv.get("mid")
+    scr=text_in(ctx,cv,text)
+    if scr:
+        show(ctx,*scr)
+def on_cb(tok,q):
+    m=q.get("message") or {}
+    ctx=who(tok,q.get("from"),m.get("chat"))
+    if not ctx:
+        return
+    ctx["mid"]=m.get("message_id")
+    if not ctx["mid"]:
+        return
+    if pw_on() and not authed(ctx["uid"]):
+        ans(tok,q["id"],"🔐 أرسل كلمة المرور أولاً",True)
+        show(ctx,*lock_screen())
+        return
+    try:
+        scr=route_cb(ctx,str(q.get("data") or ""))
+    except TgErr:
+        raise
+    except Exception:
+        traceback.print_exc()
+        ctx["toast"]="❌ خطأ داخلي"
+        ctx["alert"]=True
+        scr=None
+    if scr and ctx.get("mid"):
+        show(ctx,*scr)
+    ans(tok,q["id"],ctx["toast"],ctx["alert"])
+def handle(tok,u):
+    if "callback_query" in u:
+        on_cb(tok,u["callback_query"])
+    elif "message" in u:
+        on_message(tok,u["message"])
+# ---------------- polling loop ----------------
+def offset_get(bid):
+    v=A.get("tg_off","")
+    b,_,n=v.partition(":")
+    return int(n) if b==bid and n.isdigit() else None
+def loop():
+    delay=3
+    while True:
+        try:
+            tok=A.get("tg_token","")
+            if A.get("tg_on","0")!="1" or not TOKEN_RE.fullmatch(tok):
+                ST.update(running=False,error="" if A.get("tg_on","0")!="1" else "token")
+                time.sleep(3)
+                continue
+            bid=tok.split(":")[0]
+            p={"timeout":20,"allowed_updates":["message","callback_query"]}
+            off=offset_get(bid)
+            if off is not None:
+                p["offset"]=off
+            ups=tg(tok,"getUpdates",p,timeout=35)
+            ST.update(running=True,error="",ok=time.time())
+            delay=3
+            for u in ups:
+                A.put("tg_off","%s:%d"%(bid,u["update_id"]+1))  # confirmed before it is handled, so a restart never replays it
+                if A.get("tg_on","0")!="1" or A.get("tg_token","")!=tok:
+                    break
+                try:
+                    handle(tok,u)
+                except TgErr as e:
+                    if e.code==429 and e.retry:
+                        time.sleep(min(e.retry,30))
+                except Exception:
+                    traceback.print_exc()
+        except TgErr as e:
+            ST.update(running=False,error="token" if e.code==401 else "net" if e.code<0 else "other")
+            if e.code==409:
+                try:
+                    tg(A.get("tg_token",""),"deleteWebhook")
+                except Exception:
+                    pass
+            time.sleep(max(e.retry,delay) if e.retry else delay)
+            delay=min(60,delay*2)
+        except Exception:
+            ST.update(running=False,error="other")
+            traceback.print_exc()
+            time.sleep(delay)
+            delay=min(60,delay*2)
+def start():
+    threading.Thread(target=loop,daemon=True,name="tgbot").start()
+    threading.Thread(target=notice_boot,daemon=True,name="tgbot-notice").start()
+# ---------------- web panel endpoints ----------------
+def view():
+    try:
+        bot=json.loads(A.get("tg_bot","{}"))
+    except ValueError:
+        bot={}
+    linked=bool(TOKEN_RE.fullmatch(A.get("tg_token","")))
+    return {"on":A.get("tg_on","0")=="1" and linked,"linked":linked,"bot":bot if linked else {},"admins":admins(),"pw_on":A.get("tg_pw_on","0")=="1","pw_set":bool(A.get("tg_pw_hash","")),"pw_ttl":pw_ttl(),"ttls":list(TTLS),"running":bool(ST["running"]),"error":ST["error"]}
+def web_get():
+    return jsonify(view())
+def web_link():
+    d=request.get_json(silent=True) or {}
+    tok=str(d.get("token","")).strip()
+    if not TOKEN_RE.fullmatch(tok):
+        return A.err("bot_token")
+    try:
+        me=tg(tok,"getMe")
+    except TgErr as e:
+        if e.code==401:
+            return A.err("bot_token")
+        return A.err("bot_unreachable",502)
+    try:
+        tg(tok,"deleteWebhook",{"drop_pending_updates":True})
+        tg(tok,"setMyCommands",{"commands":[{"command":"start","description":"فتح القائمة الرئيسية"},{"command":"menu","description":"القائمة الرئيسية"}]})
+    except TgErr:
+        pass
+    A.puts({"tg_token":tok,"tg_bot":json.dumps({"id":me.get("id"),"username":me.get("username",""),"name":me.get("first_name","")}),"tg_on":"1","tg_off":""})
+    A.audit("tgbot-link","@%s"%me.get("username",""))
+    return jsonify(view())
+def web_unlink():
+    A.puts({"tg_token":"","tg_bot":"{}","tg_on":"0","tg_off":""})
+    A.audit("tgbot-unlink")
+    return jsonify(view())
+def web_settings():
+    d=request.get_json(silent=True) or {}
+    upd={}
+    if "admins" in d:
+        raw=d["admins"] if isinstance(d["admins"],list) else []
+        out=[]
+        for x in raw:
+            u=str(x).strip().lstrip("@").lower()
+            if not USER_RE.fullmatch(u):
+                return A.err("bot_admin")
+            if u not in out:
+                out.append(u)
+        if len(out)>MAX_ADMINS:
+            return A.err("too_many")
+        pn=pins()
+        gone=[u for u in admins() if u not in out]
+        for u in gone:
+            if u in pn:
+                revoke(pn.pop(u))
+        upd["tg_admins"]=",".join(out)
+        upd["tg_pins"]=json.dumps(pn)
+    pw=str(d.get("password") or "").strip() if "password" in d else ""
+    if pw and not PW_RE.fullmatch(pw):
+        return A.err("bot_pw")
+    if "pw_ttl" in d:
+        try:
+            tl=int(d["pw_ttl"])
+        except (TypeError,ValueError):
+            return A.err("bad_values")
+        if tl not in TTLS:
+            return A.err("bad_values")
+        upd["tg_pw_ttl"]=str(tl)
+    pwon=bool(d["pw_on"]) if "pw_on" in d else A.get("tg_pw_on","0")=="1"
+    if pwon and not pw and not A.get("tg_pw_hash",""):
+        return A.err("bot_pw_needed")
+    if pw:
+        upd["tg_pw_hash"]=generate_password_hash(pw)
+    if "pw_on" in d or pw:
+        upd["tg_pw_on"]="1" if pwon else "0"
+    if "on" in d:
+        if d["on"] and not TOKEN_RE.fullmatch(A.get("tg_token","")):
+            return A.err("bot_not_linked")
+        upd["tg_on"]="1" if d["on"] else "0"
+    if upd:
+        A.puts(upd)
+        if "tg_pw_hash" in upd or "tg_pw_on" in upd:
+            revoke()
+        A.audit("tgbot-settings",",".join(sorted(k for k in upd if k not in ("tg_pw_hash",))))
+    return jsonify(view())
+def setup(g):
+    global A
+    A=_NS(g)
+    app=A.app
+    def route(path,fn,methods):
+        app.add_url_rule(path,"tgbot_"+fn.__name__,A.auth(fn),methods=methods)
+    route("/api/tgbot",web_get,["GET"])
+    route("/api/tgbot/link",web_link,["POST"])
+    route("/api/tgbot/unlink",web_unlink,["POST"])
+    route("/api/tgbot/settings",web_settings,["POST"])

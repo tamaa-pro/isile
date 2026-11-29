@@ -513,3 +513,9 @@ body.menu-open .side,:root[dir=rtl] body.menu-open .side{transform:none;visibili
 .hw-pre{direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all;background:var(--bg2,rgba(127,127,127,.12));border:1px solid rgba(127,127,127,.25);border-radius:10px;padding:10px 12px;margin:0 0 10px;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;user-select:all}
 
 .cfg-notes{min-height:200px;resize:vertical;line-height:1.7;font-family:inherit}
+
+/* 1.10.8: Telegram bot page */
+.tg-add{display:flex;gap:8px;align-items:center}
+.tg-add input{flex:1 1 auto;min-width:0}
+.tg-adm{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card2)}
+.tg-adm b{flex:1 1 auto;min-width:0;direction:ltr;text-align:start;overflow:hidden;text-overflow:ellipsis}

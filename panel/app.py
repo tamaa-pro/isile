@@ -8,6 +8,7 @@ from flask import Flask,request,session,jsonify,render_template,redirect,Respons
 from werkzeug.security import generate_password_hash,check_password_hash
 import sshconn
 import apisub
+import tgbot
 BASE=os.path.dirname(os.path.abspath(__file__))
 APPDIR=os.path.dirname(BASE)
 DATA="/var/lib/vpnpanel"
@@ -3000,6 +3001,7 @@ def public_page(name):
         return "Not found",404
     return render_template("public.html",name=name,version=VERSION,tz=panel_tz())
 apisub.setup(globals())
+tgbot.setup(globals())
 def main():
     cmd=sys.argv[1] if len(sys.argv)>1 else "serve"
     init_db()
@@ -3113,6 +3115,7 @@ def main():
     threading.Thread(target=worker,daemon=True).start()
     threading.Thread(target=conn_worker,daemon=True).start()
     threading.Thread(target=udp_follow,daemon=True).start()
+    tgbot.start()
     from waitress import serve
     serve(app,host="127.0.0.1",port=8000,threads=8)
 if __name__=="__main__":
