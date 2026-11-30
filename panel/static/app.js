@@ -295,7 +295,7 @@ el('td',{},el('b',{},sti(a),a.name),a.note?el('div',{class:'muted sm'},a.note):n
 el('td',{},badge(pk(a)),el('div',{class:'muted sm'},tlsTag)),
 el('td',{},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),(a.proto==='ssh'||a.conn_mode==='hwid')?connPill(a):null),act&&a.active?el('div',{class:'muted sm ltr'},spd(a.sp_up,a.sp_down)):null),
 el('td',{class:'usage'},el('div',{class:'ltr'},'↑ '+bytes(a.up)+'  ↓ '+bytes(a.down)),el('div',{class:'muted sm ltr'},bytes(used)+' / '+(a.quota?bytes(a.quota):'∞')),a.quota?meter(used/a.quota*100,used/a.quota>.9?'bad':''):null),
-el('td',{},el('div',{class:'dtv'},dt(a.expires)),el('div',{class:'muted sm'},left(a.expires))),
+el('td',{},el('div',{class:'dtv'},dt(a.expires)),el('div',{class:'muted sm'},left(a.expires)),a.monthly?el('div',{class:'muted sm'},ic('rotate'),t('mon_badge')):null),
 el('td',{},el('div',{class:'acts'},
 el('button',{class:'icon-btn',title:t('a_info'),onclick:()=>infoDlg(a.name)},ic('circle-info')),
 el('button',{class:'icon-btn',title:t('a_edit'),onclick:()=>accDlg(a)},ic('pen-to-square')),
@@ -405,6 +405,8 @@ const expF=dtField(startD);
 const quota=el('input',{type:'number',min:0,step:'any',value:ed&&a.quota?+(a.quota/GB).toFixed(3):0});
 const connLim=el('input',{type:'number',min:0,max:1000,step:1,value:ed?(a.conn_limit||0):0});
 const connHint=el('small',{class:'muted'});
+let mon=ed?!!a.monthly:false;
+const monSw=sw(mon,v=>{mon=v});
 let pub=ed?!!a.public:false;
 const pubSw=sw(pub,v=>{pub=v});
 const note=el('input',{maxlength:100,value:ed?a.note:''});
@@ -472,6 +474,7 @@ ed?null:boxKind,cProto,cTransport,cNet,cTls,cTlsHint,cUnav,
 field(t('f_name'),el('div',{class:'inp-row'},name,ed?null:genName)),
 el('label',{class:'f'},secLabel,el('div',{class:'inp-row'},secret,genSec)),
 el('div',{class:'f'},el('span',{},t('f_days')),expF.el,dchips([7,30,90,365,0],expF),el('small',{class:'muted'},t('f_exp_hint'))),
+el('div',{class:'f'},el('div',{class:'kv'},el('span',{},ic('rotate'),t('f_monthly')),monSw),el('small',{class:'muted'},t('f_monthly_hint'))),
 el('div',{class:'f'},el('span',{},t('f_quota')),quota,chips([5,10,50,100,0],quota)),
 cConn,
 el('div',{class:'f'},el('span',{},t('f_public')),el('div',{class:'kv'},el('span',{},t('f_public_on')),pubSw),el('small',{class:'muted'},t('f_public_hint'))),
@@ -483,7 +486,7 @@ btn(ed?t('save'):t('create'),ed?'floppy-disk':'plus',async()=>{
 const x=expF.get();
 if(!x.ok){toast(t('e_bad_date'));return}
 if(!ed&&CB&&!selKeys().every(av)){toast(t('e_combo_disabled'));return}
-const b={secret:secret.value,quota_gb:quota.value,conn_limit:st.kind==='ssh'?connLim.value:0,note:note.value,public:pub,tls:st.tls,transport:st.kind==='v2'?st.net:st.transport};
+const b={secret:secret.value,quota_gb:quota.value,conn_limit:st.kind==='ssh'?connLim.value:0,note:note.value,public:pub,monthly:mon,tls:st.tls,transport:st.kind==='v2'?st.net:st.transport};
 if(!ed||(x.d?x.d.getTime():0)!==(org?org.getTime():0))b.expires=x.d?Math.floor(U(x.d)/1000):0;
 try{
 if(ed){await api('PATCH','/api/accounts/'+a.name,b);if(subF)await subF.save(a.name);toast(t('done'));d.close();await loadAcc();drawRows()}

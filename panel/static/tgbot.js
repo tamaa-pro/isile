@@ -2,6 +2,7 @@
 /* isile 1.10.8: "Telegram bot" page of the panel (the option above API). Loaded after i18n.js and before app.js;
    it only uses the helpers of app.js when a function runs. Backend: tgbot.py (/api/tgbot...) */
 Object.assign(I18N.ar,{
+tg_role:'الدور',tg_role_owner:'مالك',tg_role_sub:'مشرف فرعي',tg_perms:'الصلاحيات',tg_perm_t:'صلاحيات {0}',tg_role_owner_hint:'المالك يملك كل الصلاحيات ولا تُحدَّد له.',tg_perm_all:'تفعيل الكل',tg_perm_none:'إيقاف الكل',tg_perm_def:'الافتراضي',tg_perm_hint:'الأقسام الحساسة (البروتوكولات وAPI والإعدادات والنظام والسجلات) مُطفأة افتراضياً للمشرف الفرعي. التغيير يسري على البوت فوراً. هذه الصلاحيات خاصة بالبوت، أما الدخول إلى هذه اللوحة فللمالك وحده.',tg_perm_count:'{0} من {1}',tg_add_role:'الدور عند الإضافة',pm_stats_view:'عرض إحصائيات الخادم',pm_acc_view:'عرض الحسابات ومراقبتها (القوائم والبحث والمتصلون)',pm_acc_create:'إنشاء حسابات',pm_acc_toggle:'تفعيل الحسابات وتعطيلها',pm_acc_renew:'تجديد الحسابات وتمديدها',pm_acc_quota:'تعديل الحصة وحد المتصلين',pm_acc_reset:'تصفير الاستهلاك',pm_acc_monthly:'التصفير الشهري التلقائي',pm_acc_regen:'توليد كلمة مرور أو UUID جديد',pm_acc_info:'عرض بيانات الاتصال',pm_acc_note:'تعديل الملاحظات',pm_acc_delete:'حذف الحسابات',pm_proto_view:'عرض البروتوكولات والتركيبات',pm_proto_toggle:'تفعيل التركيبات وتعطيلها',pm_api_view:'عرض روابط API والاشتراك',pm_api_switch:'تشغيل API والاشتراك وإيقافهما',pm_api_create:'إضافة روابط API',pm_api_edit:'تعديل الرابط (الاسم والحالة والبنية)',pm_api_security:'تشفير الرابط وكلمة مروره وتجديده',pm_api_delete:'حذف روابط API',pm_set_view:'عرض إعدادات اللوحة',pm_set_cap:'السقف الشهري وأساسه',pm_set_conn:'طريقة عدّ المتصلين',pm_set_public:'الصفحة العامة للحساب',pm_set_banner:'رسالة ترحيب SSH',pm_sys_view:'عرض قسم النظام والإصدارات',pm_sys_restart:'إعادة تشغيل اللوحة',pm_sys_update:'تحديث اللوحة',pm_logs_view:'عرض السجلات',pg_stats:'الإحصائيات',pg_acc:'الحسابات',pg_proto:'البروتوكولات',pg_api:'API والاشتراك',pg_set:'إعدادات اللوحة',pg_sys:'النظام',pg_logs:'السجلات',
 nav_bot:'بوت تيليجرام',
 tg_title:'بوت إدارة تيليجرام',
 tg_desc:'يتيح لك مراقبة الخادم وإدارة الحسابات وبعض إعدادات اللوحة من تيليجرام. لا يستجيب البوت إلا للحسابات التي تضيفها هنا ويتجاهل أي شخص آخر.',
@@ -12,7 +13,7 @@ tg_link:'ربط البوت',tg_linked:'تم ربط البوت وتفعيله',tg
 tg_status:'الحالة',tg_st_ok:'يعمل',tg_st_wait:'جارٍ الاتصال…',tg_st_net:'تعذّر وصول الخادم إلى تيليجرام',tg_st_token:'التوكين مرفوض، أعد الربط',tg_st_other:'خطأ في الاتصال',
 tg_bot:'البوت',tg_open:'فتح البوت',tg_unlink:'فصل البوت',tg_unlink_confirm:'فصل البوت وحذف التوكين من الخادم؟ يتوقف البوت فوراً وتحتاج إلى توكين لربطه من جديد.',
 tg_off_info:'البوت مربوط ومتوقف حالياً. فعّله ليعمل بإعداداتك المحفوظة.',
-tg_admins:'حسابات المشرفين',tg_admins_hint:'أدخل معرّفات @ لحسابات تيليجرام المسموح لها بفتح واجهة الإدارة؛ كل من عداها يُتجاهل تماماً ولا يردّ عليه البوت. على المشرف أن يبدأ المحادثة مع البوت بنفسه أولاً.',
+tg_admins:'حسابات المشرفين',tg_admins_hint:'أدخل معرّفات @ لحسابات تيليجرام المسموح لها بفتح واجهة الإدارة؛ كل من عداها يُتجاهل تماماً ولا يردّ عليه البوت. المالك يملك كل الصلاحيات، أما المشرف الفرعي فتحدد له صلاحياته من زر الصلاحيات. على المشرف أن يبدأ المحادثة مع البوت بنفسه أولاً.',
 tg_add:'إضافة',tg_remove:'إزالة',tg_no_admin:'لا يوجد مشرفون بعد، فلن يستجيب البوت لأحد حتى تضيف حساباً.',
 tg_pw:'كلمة مرور أولية',tg_pw_hint:'تُطلب من المشرف عند فتح البوت حتى لو كان حسابه مدرجاً، وبعد إدخالها يبقى داخلاً للمدة المحددة. من غير المشرفين لا يُقبل شيء أصلاً.',
 tg_pw_ph:'4 إلى 64 رمزاً (حروف إنجليزية وأرقام ورموز بلا مسافات)',tg_pw_ph_set:'اكتب كلمة مرور جديدة لتغيير الحالية',tg_pw_save:'حفظ كلمة المرور',tg_pw_saved:'تم حفظ كلمة المرور',
@@ -22,6 +23,7 @@ e_bot_token:'توكين غير صالح، انسخه كاملاً من BotFather
 e_bot_admin:'معرّف غير صالح: 5 إلى 32 حرفاً إنجليزياً وأرقاماً و _ ويبدأ بحرف',e_bot_pw:'كلمة المرور: 4 إلى 64 رمزاً بلا مسافات',e_bot_pw_needed:'اكتب كلمة المرور أولاً',e_bot_not_linked:'اربط البوت أولاً'
 });
 Object.assign(I18N.en,{
+tg_role:'Role',tg_role_owner:'Owner',tg_role_sub:'Sub-admin',tg_perms:'Permissions',tg_perm_t:'Permissions of {0}',tg_role_owner_hint:'The owner has every permission; none to choose.',tg_perm_all:'Enable all',tg_perm_none:'Disable all',tg_perm_def:'Default',tg_perm_hint:'The sensitive sections (protocols, API, settings, system, logs) are off by default for a sub-admin. A change applies to the bot at once. These permissions are for the bot only; signing in to this panel is for the owner alone.',tg_perm_count:'{0} of {1}',tg_add_role:'Role when adding',pm_stats_view:'View server statistics',pm_acc_view:'View and monitor accounts (lists, search, online)',pm_acc_create:'Create accounts',pm_acc_toggle:'Enable and disable accounts',pm_acc_renew:'Renew and extend accounts',pm_acc_quota:'Edit quota and connection limit',pm_acc_reset:'Reset usage',pm_acc_monthly:'Automatic monthly reset',pm_acc_regen:'Generate a new password or UUID',pm_acc_info:'View connection details',pm_acc_note:'Edit notes',pm_acc_delete:'Delete accounts',pm_proto_view:'View protocols and combinations',pm_proto_toggle:'Enable and disable combinations',pm_api_view:'View API links and subscription',pm_api_switch:'Turn API and subscription on or off',pm_api_create:'Add API links',pm_api_edit:'Edit a link (name, state, structure)',pm_api_security:'Link encryption, password and regeneration',pm_api_delete:'Delete API links',pm_set_view:'View panel settings',pm_set_cap:'Monthly cap and its basis',pm_set_conn:'Connection counting method',pm_set_public:'Public account page',pm_set_banner:'SSH welcome message',pm_sys_view:'View the system section and versions',pm_sys_restart:'Restart the panel',pm_sys_update:'Update the panel',pm_logs_view:'View logs',pg_stats:'Statistics',pg_acc:'Accounts',pg_proto:'Protocols',pg_api:'API & subscription',pg_set:'Panel settings',pg_sys:'System',pg_logs:'Logs',
 nav_bot:'Telegram bot',
 tg_title:'Telegram management bot',
 tg_desc:'Monitor the server, manage accounts and some panel settings from Telegram. The bot answers only the accounts you add here and ignores everybody else.',
@@ -32,7 +34,7 @@ tg_link:'Link the bot',tg_linked:'Bot linked and enabled',tg_show:'Show / hide',
 tg_status:'Status',tg_st_ok:'Running',tg_st_wait:'Connecting…',tg_st_net:'The server cannot reach Telegram',tg_st_token:'The token was rejected, link again',tg_st_other:'Connection error',
 tg_bot:'Bot',tg_open:'Open the bot',tg_unlink:'Unlink the bot',tg_unlink_confirm:'Unlink the bot and delete its token from the server? The bot stops at once and you need a token to link it again.',
 tg_off_info:'The bot is linked but stopped. Enable it to run with your saved settings.',
-tg_admins:'Admin accounts',tg_admins_hint:'Enter the @usernames of the Telegram accounts allowed to open the management interface; everybody else is ignored completely and gets no reply. An admin must start the chat with the bot first.',
+tg_admins:'Admin accounts',tg_admins_hint:'Enter the @usernames of the Telegram accounts allowed to open the management interface; everybody else is ignored completely and gets no reply. The owner has every permission; for a sub-admin pick the permissions with the permissions button. An admin must start the chat with the bot first.',
 tg_add:'Add',tg_remove:'Remove',tg_no_admin:'No admins yet, so the bot answers nobody until you add an account.',
 tg_pw:'Initial password',tg_pw_hint:'Asked from an admin when opening the bot even though the account is listed; after typing it the admin stays signed in for the chosen time. Non-admins are never served anyway.',
 tg_pw_ph:'4 to 64 characters (English letters, digits and symbols, no spaces)',tg_pw_ph_set:'Type a new password to change the current one',tg_pw_save:'Save password',tg_pw_saved:'Password saved',
@@ -41,7 +43,27 @@ tg_caps:'The bot offers: server statistics, creating, editing and monitoring acc
 e_bot_token:'Invalid token, copy it completely from BotFather',e_bot_unreachable:'The server could not reach Telegram. Check the server internet connection and that Telegram is not blocked',
 e_bot_admin:'Invalid username: 5 to 32 English letters, digits or _, starting with a letter',e_bot_pw:'Password: 4 to 64 characters, no spaces',e_bot_pw_needed:'Type the password first',e_bot_not_linked:'Link the bot first'
 });
-const TGS={s:null,setup:false,pwWant:false};
+const TGS={s:null,setup:false,pwWant:false,addRole:'sub',roleTouched:false};
+/* the permissions window of one admin: role + the long list, grouped by section */
+function permDlg(s,u){
+const cur=(s.acl&&s.acl[u])||{role:'owner',perms:[]};
+let role=cur.role;
+const P=new Set(cur.perms);
+const ALL=s.perms.flatMap(g=>g.items.map(i=>i.k));
+const par=s.deps||{};
+const kids=k=>Object.keys(par).filter(x=>par[x]===k);
+const set=(k,on)=>{if(on){P.add(k);if(par[k])P.add(par[k])}else{P.delete(k);kids(k).forEach(x=>P.delete(x))}};
+const list=el('div',{class:'tg-perms'});
+const cnt=el('small',{class:'muted'});
+const quick=(label,f)=>btn(label,'',()=>{f();render()});
+const render=()=>{
+if(role==='owner'){list.replaceChildren(el('div',{class:'hint'},ic('crown'),t('tg_role_owner_hint')));cnt.textContent='';return}
+list.replaceChildren(el('div',{class:'row'},quick(t('tg_perm_all'),()=>{ALL.forEach(k=>P.add(k))}),quick(t('tg_perm_none'),()=>P.clear()),quick(t('tg_perm_def'),()=>{P.clear();(s.defaults||[]).forEach(k=>P.add(k))})),
+...s.perms.map(g=>el('div',{class:'tg-pg'},el('h4',{},t('pg_'+g.g)),...g.items.map(i=>el('div',{class:'kv'},el('span',{},t('pm_'+i.k.replace('.','_'))),sw(P.has(i.k),v=>{set(i.k,v);render()}))))));
+cnt.textContent=t('tg_perm_count',[...P].filter(k=>ALL.includes(k)).length,ALL.length)};
+const roleSeg=seg([{v:'sub',l:t('tg_role_sub'),i:'user-shield'},{v:'owner',l:t('tg_role_owner'),i:'crown'}],role,v=>{role=v;render()});
+const d=modal(t('tg_perm_t','@'+u),el('div',{class:'stack'},el('div',{class:'f'},el('span',{},t('tg_role')),roleSeg),list,cnt,el('small',{class:'muted'},t('tg_perm_hint'))),[btn(t('save'),'floppy-disk',async()=>{try{TGS.s=await api('POST','/api/tgbot/settings',{acl:{[u]:{role,perms:[...P]}}});toast(t('done'));d.close();document.dispatchEvent(new Event('tg-redraw'))}catch(e){terr(e)}},'pri')],'wide');
+render()}
 function botCard(){
 const body=el('div',{class:'form'});
 const box=sec('robot',t('tg_title'),body);
@@ -74,10 +96,14 @@ const settings=s=>{
 const st=s.running?pill('ok',t('tg_st_ok')):s.error==='net'?pill('bad',t('tg_st_net')):s.error==='token'?pill('bad',t('tg_st_token')):s.error?pill('bad',t('tg_st_other')):pill('off',t('tg_st_wait'));
 const bn=s.bot&&s.bot.username?'@'+s.bot.username:'—';
 const adm=el('input',{dir:'ltr',placeholder:'@username',autocomplete:'off',spellcheck:'false',maxlength:33});
-const saveAdm=l=>run(()=>post('/api/tgbot/settings',{admins:l}),t('done'));
-const add=()=>{const v=adm.value.trim().replace(/^@/,'').toLowerCase();if(!/^[a-z][a-z0-9_]{4,31}$/.test(v)){toast(t('e_bot_admin'));return}if(s.admins.includes(v)){adm.value='';return}saveAdm([...s.admins,v])};
+const saveAdm=(l,acl)=>run(()=>post('/api/tgbot/settings',acl?{admins:l,acl}:{admins:l}),t('done'));
+const roleOf=u=>(s.acl&&s.acl[u])||{role:'owner',perms:[]};
+const nPerm=(s.perms||[]).reduce((n,g)=>n+g.items.length,0);
+if(!TGS.roleTouched)TGS.addRole=s.admins.some(u=>roleOf(u).role==='owner')?'sub':'owner';
+const roleSeg=seg([{v:'sub',l:t('tg_role_sub'),i:'user-shield'},{v:'owner',l:t('tg_role_owner'),i:'crown'}],TGS.addRole,v=>{TGS.addRole=v;TGS.roleTouched=true});
+const add=()=>{const v=adm.value.trim().replace(/^@/,'').toLowerCase();if(!/^[a-z][a-z0-9_]{4,31}$/.test(v)){toast(t('e_bot_admin'));return}if(s.admins.includes(v)){adm.value='';return}const role=TGS.addRole;TGS.roleTouched=false;saveAdm([...s.admins,v],{[v]:{role}})};
 adm.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();add()}});
-const list=s.admins.length?el('div',{class:'stack'},...s.admins.map(u=>el('div',{class:'tg-adm'},ic('user-shield'),el('b',{},'@'+u),el('button',{type:'button',class:'icon-btn',title:t('tg_remove'),onclick:()=>saveAdm(s.admins.filter(x=>x!==u))},ic('xmark'))))):el('div',{class:'hint'},ic('triangle-exclamation'),t('tg_no_admin'));
+const list=s.admins.length?el('div',{class:'stack'},...s.admins.map(u=>{const r=roleOf(u);return el('div',{class:'tg-adm'},ic(r.role==='owner'?'crown':'user-shield'),el('b',{},'@'+u),pill(r.role==='owner'?'ok':'warn',r.role==='owner'?t('tg_role_owner'):t('tg_role_sub')+' '+t('tg_perm_count',r.perms.length,nPerm)),el('button',{type:'button',class:'icon-btn',title:t('tg_perms'),onclick:()=>permDlg(s,u)},ic('sliders')),el('button',{type:'button',class:'icon-btn',title:t('tg_remove'),onclick:()=>saveAdm(s.admins.filter(x=>x!==u))},ic('xmark')))})):el('div',{class:'hint'},ic('triangle-exclamation'),t('tg_no_admin'));
 const showPw=s.pw_on||TGS.pwWant;
 const pwSw=sw(showPw,async v=>{
 if(v&&!s.pw_set){TGS.pwWant=true;draw();return}
@@ -91,11 +117,12 @@ el('div',{class:'kv'},el('span',{},t('tg_status')),st),
 el('div',{class:'kv'},el('span',{},t('tg_bot')),el('b',{class:'ltr'},bn)),
 el('div',{class:'row'},s.bot&&s.bot.username?btn(t('tg_open'),'paper-plane',()=>window.open('https://t.me/'+s.bot.username,'_blank','noopener'),'pri'):null,btn(t('tg_unlink'),'link-slash',unlink,'dgr')),
 el('div',{class:'ap-sep'}),
-el('div',{class:'f'},el('span',{},t('tg_admins')),el('div',{class:'tg-add'},adm,btn(t('tg_add'),'plus',add,'pri')),list,el('small',{class:'muted'},t('tg_admins_hint'))),
+el('div',{class:'f'},el('span',{},t('tg_admins')),el('div',{class:'tg-add'},adm,btn(t('tg_add'),'plus',add,'pri')),el('div',{class:'f'},el('span',{},t('tg_add_role')),roleSeg),list,el('small',{class:'muted'},t('tg_admins_hint'))),
 el('div',{class:'ap-sep'}),
 el('div',{class:'f'},el('div',{class:'kv'},el('span',{},t('tg_pw')),pwSw),el('small',{class:'muted'},t('tg_pw_hint'))),
 showPw?el('div',{class:'stack'},field(t('tg_pw'),pwIn),el('div',{class:'row'},btn(t('tg_pw_save'),'floppy-disk',savePw,'pri')),el('div',{class:'f'},el('span',{},t('tg_ttl')),ttl)):null,
 el('div',{class:'ap-sep'}),
 el('div',{class:'hint'},ic('circle-info'),t('tg_caps'))].filter(Boolean)};
+document.addEventListener('tg-redraw',()=>{if(box.isConnected)draw()});
 draw();reload();
 return box}

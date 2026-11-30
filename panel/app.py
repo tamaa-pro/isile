@@ -119,6 +119,10 @@ CREATE INDEX IF NOT EXISTS login_log_ts ON login_log(ts);""")
         c.execute("ALTER TABLE accounts ADD COLUMN public INTEGER NOT NULL DEFAULT 0")
     if "ptoken" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN ptoken TEXT NOT NULL DEFAULT ''")
+    if "monthly" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN monthly INTEGER NOT NULL DEFAULT 0")
+    if "mkey" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN mkey TEXT NOT NULL DEFAULT ''")
     for r in c.execute("SELECT name FROM accounts WHERE ptoken=''").fetchall():
         c.execute("UPDATE accounts SET ptoken=? WHERE name=?",(new_token(),r["name"]))
     c.execute("UPDATE accounts SET transport='direct',tls='plain' WHERE proto='ssh' AND transport='ssl' AND tls='plain'")
@@ -1014,6 +1018,25 @@ def reconcile(c):
                 ssh_lock(r["name"],new!="active")
         c.commit()
         xray_sync(c)
+def month_key():
+    return pnow().strftime("%Y-%m")
+def monthly_reset(c):
+    """Accounts with the monthly switch on get their usage back to zero when a new month starts (panel time zone).
+    Turning the switch on mid-month only records the current month, it never resets at once."""
+    cur=month_key()
+    with LOCK:
+        rows=c.execute("SELECT name,mkey FROM accounts WHERE monthly=1 AND mkey!=?",(cur,)).fetchall()
+        if not rows:
+            return
+        collect(c)
+        for r in rows:
+            if r["mkey"]:
+                c.execute("UPDATE accounts SET up=0,down=0,mkey=? WHERE name=?",(cur,r["name"]))
+                audit("account-monthly-reset",r["name"])
+            else:
+                c.execute("UPDATE accounts SET mkey=? WHERE name=?",(cur,r["name"]))
+        c.commit()
+        reconcile(c)
 def apply_components(c):
     with LOCK:
         off=combos_off()
@@ -1277,6 +1300,7 @@ def worker():
                     if dns_sig()!=DNSSIG[0]:
                         nft_apply(c)
                     if n%3==0:
+                        monthly_reset(c)
                         reconcile(c)
                 finally:
                     c.close()
@@ -2529,7 +2553,7 @@ def lst():
     c=db()
     rows=[]
     for r in c.execute("SELECT * FROM accounts ORDER BY created DESC"):
-        o={k:r[k] for k in ("name","proto","status","manual","created","expires","quota","up","down","note","tls","transport","public")}
+        o={k:r[k] for k in ("name","proto","status","manual","created","expires","quota","up","down","note","tls","transport","public","monthly")}
         cn=CONN.get(r["name"],{})
         o["conn"]=cn.get("n",0)
         o["conn_x"]=conn_x(r["name"])
@@ -2703,6 +2727,8 @@ def parse_common(d,creating):
             if not 0<=cl<=CONN_MAX:
                 return None
             out["conn_limit"]=cl
+        if creating or "monthly" in d:
+            out["monthly"]=1 if d.get("monthly") else 0
         return out
     except (TypeError,ValueError):
         return None
@@ -2772,7 +2798,7 @@ def create():
                 except RuntimeError as e:
                     return err("system",400,str(e))
             now=int(time.time())
-            c.execute("INSERT INTO accounts(name,proto,secret,uid,created,expires,quota,note,status,tls,transport,conn_limit,public,ptoken) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?)",(name,proto,sec,uid,now,pc["expires"],pc["quota"],note,tls,transport,pc["conn_limit"],pub,new_token()))
+            c.execute("INSERT INTO accounts(name,proto,secret,uid,created,expires,quota,note,status,tls,transport,conn_limit,public,ptoken,monthly,mkey) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?)",(name,proto,sec,uid,now,pc["expires"],pc["quota"],note,tls,transport,pc["conn_limit"],pub,new_token(),pc.get("monthly",0),month_key() if pc.get("monthly") else ""))
             c.commit()
             audit("account-create","%s %s"%(name,proto))
             if proto=="ssh":
@@ -2817,6 +2843,9 @@ def edit(name):
                 sets["quota"]=pc["quota"]
             if "conn_limit" in pc and r["proto"]=="ssh":
                 sets["conn_limit"]=pc["conn_limit"]
+            if "monthly" in pc and pc["monthly"]!=r["monthly"]:
+                sets["monthly"]=pc["monthly"]
+                sets["mkey"]=month_key() if pc["monthly"] else ""
             if d.get("tls"):
                 if d["tls"] not in ("tls","plain","both"):
                     return err("bad_values")
@@ -2851,7 +2880,7 @@ def edit(name):
                 c.execute("UPDATE accounts SET "+",".join(k+"=?" for k in sets)+" WHERE name=?",list(sets.values())+[name])
                 c.commit()
             if sets:
-                audit("account-edit","%s %s"%(name,",".join(k for k in sorted(sets) if k not in ("up","down"))))
+                audit("account-edit","%s %s"%(name,",".join(k for k in sorted(sets) if k not in ("up","down","mkey"))))
             if sec and r["proto"]=="ssh":
                 ssh_pass(name,sec)
             reconcile(c)

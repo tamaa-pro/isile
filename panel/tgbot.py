@@ -5,6 +5,9 @@ interface inside Telegram. Rules:
   * Only the @usernames listed in the panel are served; everybody else (and every group chat) is ignored silently.
     The first time a listed username talks to the bot its numeric Telegram id is pinned, so a later owner of a released
     username cannot take its place. Removing the username from the panel releases the pin.
+  * Two roles: the owner (every permission) and sub-admins whose permissions the owner picks one by one in the panel.
+    A sub-admin never sees, and cannot trigger by a crafted button, anything outside the permissions granted to him;
+    the permissions are read from the database at every update, so a change in the panel applies at once.
   * An optional password (hash only) can be required even from listed admins; a login lasts the chosen time.
   * The bot never reads the Telegram token back to the web UI and never does the sensitive things (reset, uninstall,
     security settings): those need the panel.
@@ -38,6 +41,27 @@ TTLS=(3600,43200,86400,604800)
 TTL_DEF=43200
 MAX_ADMINS=20
 PAGE=8
+TL=threading.local()   # the admin of the update being handled (the polling thread handles one update at a time)
+# (group, icon, [(permission, on by default for a new sub-admin)]). The sensitive ones (protocols, API, panel settings, system,
+# logs) are off by default. A permission with a dependency is dropped when its parent is missing (see DEPS).
+PERMS=[("stats","📊",[("stats.view",1)]),
+ ("acc","👥",[("acc.view",1),("acc.create",1),("acc.toggle",1),("acc.renew",1),("acc.quota",1),("acc.reset",1),("acc.monthly",1),("acc.regen",1),("acc.info",1),("acc.note",1),("acc.delete",1)]),
+ ("proto","🧩",[("proto.view",0),("proto.toggle",0)]),
+ ("api","🔌",[("api.view",0),("api.switch",0),("api.create",0),("api.edit",0),("api.security",0),("api.delete",0)]),
+ ("set","⚙️",[("set.view",0),("set.cap",0),("set.conn",0),("set.public",0),("set.banner",0)]),
+ ("sys","🛠",[("sys.view",0),("sys.restart",0),("sys.update",0)]),
+ ("logs","📜",[("logs.view",0)])]
+ALL=[k for g in PERMS for k,_ in g[2]]
+DEF=[k for g in PERMS for k,d in g[2] if d]
+DEPS={k:g[2][0][0] for g in PERMS if g[0]!="stats" and g[0]!="logs" for k,_ in g[2][1:]}
+DEPS.pop("acc.create",None)
+PL={"stats.view":"عرض إحصائيات الخادم","acc.view":"عرض الحسابات ومراقبتها (القوائم والبحث والمتصلون)","acc.create":"إنشاء حسابات","acc.toggle":"تفعيل الحسابات وتعطيلها","acc.renew":"تجديد الحسابات وتمديدها","acc.quota":"تعديل الحصة وحد المتصلين","acc.reset":"تصفير الاستهلاك","acc.monthly":"التصفير الشهري التلقائي","acc.regen":"توليد كلمة مرور أو UUID جديد","acc.info":"عرض بيانات الاتصال","acc.note":"تعديل الملاحظات","acc.delete":"حذف الحسابات",
+ "proto.view":"عرض البروتوكولات والتركيبات","proto.toggle":"تفعيل التركيبات وتعطيلها",
+ "api.view":"عرض روابط API والاشتراك","api.switch":"تشغيل API والاشتراك وإيقافهما","api.create":"إضافة روابط API","api.edit":"تعديل الرابط (الاسم والحالة والبنية)","api.security":"تشفير الرابط وكلمة مروره وتجديده","api.delete":"حذف روابط API",
+ "set.view":"عرض إعدادات اللوحة","set.cap":"السقف الشهري وأساسه","set.conn":"طريقة عدّ المتصلين","set.public":"الصفحة العامة للحساب","set.banner":"رسالة ترحيب SSH",
+ "sys.view":"عرض قسم النظام والإصدارات","sys.restart":"إعادة تشغيل اللوحة","sys.update":"تحديث اللوحة","logs.view":"عرض السجلات"}
+PG={"stats":"📊 الإحصائيات","acc":"👥 الحسابات","proto":"🧩 البروتوكولات","api":"🔌 API والاشتراك","set":"⚙️ إعدادات اللوحة","sys":"🛠 النظام","logs":"📜 السجلات"}
+LGN={"install":"التثبيت والتحديث","audit":"سجل التدقيق (إجراءات المشرفين)","panel":"اللوحة","xray":"Xray","ssh":"SSH","bridge":"جسر SSH WebSocket","mux":"منسّق SSH SSL","stunnel":"stunnel","nginx":"nginx (الخدمة)","nginx_err":"nginx (الأخطاء)","nginx_acc":"nginx (الوصول)","udpcustom":"UDP Custom","vaydns":"VayDNS","slowdns":"SlowDNS"}
 ST={"running":False,"error":"","ok":0}
 AUTH=None
 AUTH_L=threading.Lock()
@@ -219,6 +243,32 @@ def pins():
         return {str(k):int(v) for k,v in json.loads(A.get("tg_pins","{}")).items()}
     except Exception:
         return {}
+def norm(perms):
+    """Known permissions only, in catalogue order, and none whose parent permission is missing."""
+    s={p for p in perms if p in ALL}
+    for k,par in DEPS.items():
+        if k in s and par not in s:
+            s.discard(k)
+    return [k for k in ALL if k in s]
+def acl_all():
+    try:
+        d=json.loads(A.get("tg_acl","{}"))
+        return d if isinstance(d,dict) else {}
+    except ValueError:
+        return {}
+def acl_of(un):
+    """(role, permissions) of a listed admin. An admin from before roles existed has no entry and stays an owner."""
+    e=acl_all().get(un)
+    if not isinstance(e,dict) or e.get("r") not in ("owner","sub"):
+        return "owner",list(ALL)
+    if e["r"]=="owner":
+        return "owner",list(ALL)
+    return "sub",norm(e.get("p") or [])
+def can(p):
+    c=getattr(TL,"ctx",None)
+    return bool(c) and (c["role"]=="owner" or p in c["perms"])
+def can_any(*ps):
+    return any(can(p) for p in ps)
 def who(tok,frm,chat):
     """The admin behind an update, or None (the update is then ignored without any reply)."""
     if not frm or frm.get("is_bot") or not chat or chat.get("type")!="private":
@@ -234,9 +284,16 @@ def who(tok,frm,chat):
     if un not in p:
         p[un]=uid
         A.put("tg_pins",json.dumps(p))
-    return {"tok":tok,"chat":int(chat["id"]),"uid":uid,"un":un,"mid":None,"toast":"","alert":False}
+    role,perms=acl_of(un)
+    return {"tok":tok,"chat":int(chat["id"]),"uid":uid,"un":un,"name":str(frm.get("first_name") or un),"role":role,"perms":set(perms),"mid":None,"toast":"","alert":False}
 def aud(ctx,ev,detail=""):
-    A.audit("tg-"+ev,"@%s %s"%(ctx["un"],detail))
+    A.audit("tg-"+ev,"@%s(%s) %s"%(ctx["un"],ctx["role"],detail))
+def role_t(ctx):
+    return "👑 مالك اللوحة" if ctx["role"]=="owner" else "🧑‍💼 مشرف فرعي"
+def deny(ctx,p):
+    ctx["toast"]="⛔ لا تملك صلاحية: "+PL.get(p,p)
+    ctx["alert"]=True
+    A.audit("tg-denied","@%s %s"%(ctx["un"],p))
 # ---------------- accounts ----------------
 def acc_rows():
     now=int(time.time())
@@ -247,7 +304,7 @@ def acc_rows():
             st=A.calc(r,now)
             cn=A.CONN.get(r["name"],{})
             live=A.is_live(r["name"],r["proto"],st,cn.get("sess",0))
-            o={k:r[k] for k in ("name","proto","transport","tls","expires","quota","up","down","note","created","conn_limit","manual")}
+            o={k:r[k] for k in ("name","proto","transport","tls","expires","quota","up","down","note","created","conn_limit","manual","monthly")}
             o.update(status=st,live=live,conn=cn.get("n",0))
             out.append(o)
     finally:
@@ -275,10 +332,50 @@ def acc_label(r,flt=""):
     ico="🟢" if r["live"] else STE.get(r["status"],"⚪") if r["status"]!="active" else "⚪"
     return "%s %s · %s · %s"%(ico,r["name"],PN.get(r["proto"],""),extra)
 def home():
-    rows=acc_rows()
-    on=sum(1 for r in rows if r["live"])
-    t="🛡 <b>لوحة isile</b> <code>v%s</code>\n🌐 <code>%s</code>\n\n👥 الحسابات: <b>%d</b> · 🟢 المتصلون الآن: <b>%d</b>\n\nاختر قسماً من الأزرار:"%(esc(A.VERSION),esc(A.host() or "—"),len(rows),on)
-    return t,kb([("📊 إحصائيات الخادم","s"),("👥 الحسابات","a")],[("🔌 API والاشتراك","k"),("🧩 البروتوكولات","c")],[("⚙️ إعدادات اللوحة","g"),("🛠 النظام","y")],[("🔒 قفل البوت","o")] if pw_on() else None)
+    c=TL.ctx
+    t="🛡 <b>لوحة isile</b> <code>v%s</code>\n%s · 🌐 <code>%s</code>"%(esc(A.VERSION),role_t(c),esc(A.host() or "—"))
+    if can("acc.view"):
+        rows=acc_rows()
+        t+="\n\n👥 الحسابات: <b>%d</b> · 🟢 المتصلون الآن: <b>%d</b>"%(len(rows),sum(1 for r in rows if r["live"]))
+    sec=[]
+    if can("stats.view"):
+        sec.append(("📊 إحصائيات الخادم","s"))
+    if can_any("acc.view","acc.create"):
+        sec.append(("👥 الحسابات","a"))
+    if can("api.view"):
+        sec.append(("🔌 API والاشتراك","k"))
+    if can("proto.view"):
+        sec.append(("🧩 البروتوكولات","c"))
+    if can("set.view"):
+        sec.append(("⚙️ إعدادات اللوحة","g"))
+    if can("sys.view"):
+        sec.append(("🛠 النظام","y"))
+    if can("logs.view"):
+        sec.append(("📜 السجلات","lg"))
+    t+="\n\n"+("اختر قسماً من الأزرار:" if sec else "⚠️ لا توجد أقسام متاحة لحسابك حالياً. راجع مالك اللوحة.")
+    return t,kb([("🛡 صلاحياتي","me")],*[sec[i:i+2] for i in range(0,len(sec),2)],[("🔒 قفل البوت","o")] if pw_on() else None)
+def perm_count(ctx):
+    return len(ALL) if ctx["role"]=="owner" else len([k for k in ALL if k in ctx["perms"]])
+def welcome(ctx):
+    n=perm_count(ctx)
+    t=["👋 أهلاً بك <b>%s</b>"%esc(ctx["name"]),"أنا بوت إدارة لوحة <b>isile</b> <code>v%s</code>"%esc(A.VERSION),"","🔐 <b>حالتك:</b> "+role_t(ctx)]
+    if ctx["role"]=="owner":
+        t.append("✅ كل الصلاحيات مفعّلة (%d من %d)"%(n,len(ALL)))
+    else:
+        t+=["✅ الصلاحيات المفعّلة لك: <b>%d</b> من %d"%(n,len(ALL)),"ℹ️ يحدد مالك اللوحة صلاحياتك، وأي تغيير يسري فوراً."]
+    t+=["","اضغط «صلاحياتي» لتفاصيل ما يحق لك، أو افتح لوحة الإدارة."]
+    return "\n".join(t),kb([("🛡 صلاحياتي","me")],[("📋 فتح لوحة الإدارة","h")],[("🔒 قفل البوت","o")] if pw_on() else None)
+def me_screen(ctx):
+    n=perm_count(ctx)
+    L=["🛡 <b>صلاحياتي</b>","","🔐 الحالة: <b>%s</b>"%role_t(ctx),"✅ المفعّل: <b>%d</b> من %d"%(n,len(ALL))]
+    if ctx["role"]=="owner":
+        L.append("\n👑 المالك يملك كل الأقسام والإجراءات.")
+    else:
+        for g,ico,items in PERMS:
+            L.append("\n<b>%s</b>"%PG[g])
+            for k,_ in items:
+                L.append(("✅ " if k in ctx["perms"] else "⛔ ")+PL[k])
+    return "\n".join(L),kb([("📋 فتح لوحة الإدارة","h")],[("👋 الرئيسية","w")])
 def lock_screen(note=""):
     return "🔐 <b>البوت محمي بكلمة مرور</b>\n"+(note+"\n" if note else "")+"أرسل كلمة المرور للمتابعة.",None
 def stats_screen():
@@ -322,11 +419,13 @@ def stats_screen():
         L.append("🔓 المنافذ: "+" · ".join(pt))
     return "\n".join(L),back
 def acc_menu():
+    if not can("acc.view"):
+        return "👥 <b>الحسابات</b>\n\nيمكنك إنشاء حسابات فقط؛ عرض الحسابات وإدارتها غير متاح لك.",kb([("➕ إنشاء حساب","n:start")],[("🏠 الرئيسية","h")])
     rows=acc_rows()
     on=sum(1 for r in rows if r["live"])
     cnt={k:sum(1 for r in rows if r["status"]==k) for k in STT}
     t="👥 <b>الحسابات</b>\n\nالإجمالي: <b>%d</b> · 🟢 المتصلون الآن: <b>%d</b>\n🟢 نشط %d · ⏸ معطّل %d · ⌛ منتهي %d · ⛔ تجاوز %d"%(len(rows),on,cnt["active"],cnt["disabled"],cnt["expired"],cnt["limit"])
-    return t,kb([("➕ إنشاء حساب","n:start"),("🔎 بحث","l:s:0")],[("📋 الكل","l:all:0"),("🟢 المتصلون","l:on:0")],
+    return t,kb([("➕ إنشاء حساب","n:start"),("🔎 بحث","l:s:0")] if can("acc.create") else [("🔎 بحث","l:s:0")],[("📋 الكل","l:all:0"),("🟢 المتصلون","l:on:0")],
                 [("SSH","l:ssh:0"),("VLESS","l:vless:0"),("VMess","l:vmess:0"),("Trojan","l:trojan:0")],
                 [("📈 الأعلى استهلاكاً","l:top:0"),("⚠️ تحتاج انتباه","l:warn:0")],[("🚫 غير النشطة","l:bad:0")],[("🏠 الرئيسية","h")])
 def acc_list(ctx,flt,page):
@@ -384,15 +483,32 @@ def acc_detail(name):
     L.append("⏳ الانتهاء: "+(("%s (%s)"%(fdate(r["expires"]),left(r["expires"]))) if r["expires"] else "بلا انتهاء"))
     if r["proto"]=="ssh":
         L.append("👥 حد المتصلين: "+(str(r["conn_limit"]) if r["conn_limit"] else "بلا حد"))
+    L.append("🔁 التصفير الشهري: "+("مفعّل" if r["monthly"] else "معطّل"))
     L.append("🗓 أُنشئ: "+fdate(r["created"]))
     if r["note"]:
         L.append("📝 "+esc(r["note"]))
-    n=esc(name)
-    mk=kb([("▶️ تفعيل" if r["manual"] else "⏸ تعطيل","x:%s:tg"%name),("♻️ تصفير الاستهلاك","x:%s:rs"%name)],
-          [("📅 تجديد","x:%s:rn"%name),("📦 تعديل الحصة","x:%s:q"%name)],
-          [("👥 حد المتصلين","x:%s:cl"%name),("📝 ملاحظة","x:%s:nt"%name)] if r["proto"]=="ssh" else [("📝 ملاحظة","x:%s:nt"%name)],
-          [("🔑 كلمة مرور جديدة" if r["proto"] in ("ssh","trojan") else "🔑 UUID جديد","x:%s:rg"%name),("🔗 بيانات الاتصال","x:%s:nf"%name)],
-          [("🗑 حذف","x:%s:dl"%name)],[("🔄 تحديث","d:"+name),("◀️ القائمة","a")])
+    rows=[]
+    def add(perm,*bs):
+        if can(perm):
+            rows.append(list(bs))
+    add("acc.toggle",("▶️ تفعيل" if r["manual"] else "⏸ تعطيل","x:%s:tg"%name))
+    if can("acc.toggle") and can("acc.reset"):
+        rows[-1].append(("♻️ تصفير الاستهلاك","x:%s:rs"%name))
+    elif can("acc.reset"):
+        rows.append([("♻️ تصفير الاستهلاك","x:%s:rs"%name)])
+    tw=[b for p,b in ((  "acc.renew",("📅 تجديد","x:%s:rn"%name)),("acc.quota",("📦 تعديل الحصة","x:%s:q"%name))) if can(p)]
+    if tw:
+        rows.append(tw)
+    tw=[b for p,b in (("acc.quota",("👥 حد المتصلين","x:%s:cl"%name) if r["proto"]=="ssh" else None),("acc.note",("📝 ملاحظة","x:%s:nt"%name))) if b and can(p)]
+    if tw:
+        rows.append(tw)
+    tw=[b for p,b in (("acc.monthly",("🔁 الشهري: "+("إيقاف" if r["monthly"] else "تفعيل"),"x:%s:mr"%name)),("acc.regen",("🔑 كلمة مرور جديدة" if r["proto"] in ("ssh","trojan") else "🔑 UUID جديد","x:%s:rg"%name))) if can(p)]
+    if tw:
+        rows.append(tw)
+    tw=[b for p,b in (("acc.info",("🔗 بيانات الاتصال","x:%s:nf"%name)),("acc.delete",("🗑 حذف","x:%s:dl"%name))) if can(p)]
+    if tw:
+        rows.append(tw)
+    mk=kb(*rows,[("🔄 تحديث","d:"+name),("◀️ القائمة","a")])
     return "\n".join(L),mk
 def confirm(text,yes,no,label="✅ نعم، تابع"):
     return text,kb([(label,yes),("❌ إلغاء",no)])
@@ -430,6 +546,8 @@ def acc_action(ctx,name,act,arg):
         if arg[0]=="c":
             return ask_text(ctx,"x_rn",name,back)
         return renew(ctx,name,r,int(arg[0]),edit_acc)
+    if act=="mr":
+        return edit_acc({"monthly":0 if r["monthly"] else 1},"أُوقف التصفير الشهري" if r["monthly"] else "سيُصفَّر الاستهلاك مع بداية كل شهر")
     if act=="q":
         return ask_text(ctx,"x_q",name,back)
     if act=="cl":
@@ -513,13 +631,15 @@ def wiz_summary(w):
     return "➕ <b>إنشاء حساب</b>\n\n🔌 النوع: %s\n👤 الاسم: <code>%s</code>\n⏳ المدة: %s\n📦 الحصة: %s%s"%(
         esc(PN[w["proto"]]+" · "+TN.get(w["transport"],"")),esc(w["name"]),("%d يوم"%w["days"]) if w["days"] else "بلا انتهاء",
         ("%s GB"%fnum(w["quota"])) if w["quota"] else "بلا حد",
-        ("\n👥 حد المتصلين: %s"%(w["limit"] or "بلا حد")) if w["proto"]=="ssh" else "")
+        ("\n👥 حد المتصلين: %s"%(w["limit"] or "بلا حد")) if w["proto"]=="ssh" else "")+"\n🔁 التصفير الشهري: "+("مفعّل" if w.get("monthly") else "معطّل")
 def wiz_name_screen():
     return "➕ <b>إنشاء حساب</b>\n\nاختر اسم الحساب:",kb([("🎲 اسم عشوائي","n:rn"),("✍️ كتابة اسم","n:nm")],[("❌ إلغاء","a")])
 def wiz_days_screen():
     return "⏳ <b>مدة الحساب</b>",kb([("7 أيام","n:d:7"),("30 يوماً","n:d:30"),("90 يوماً","n:d:90")],[("365 يوماً","n:d:365"),("♾ بلا انتهاء","n:d:0")],[("✍️ عدد أيام مخصص","n:dc")],[("❌ إلغاء","a")])
 def wiz_quota_screen():
     return "📦 <b>حصة الترافيك</b>",kb([("♾ بلا حد","n:q:0"),("5 GB","n:q:5"),("10 GB","n:q:10")],[("50 GB","n:q:50"),("100 GB","n:q:100")],[("✍️ حصة مخصصة","n:qc")],[("❌ إلغاء","a")])
+def wiz_monthly_screen():
+    return "🔁 <b>تصفير الاستهلاك شهرياً؟</b>\nعند بداية كل شهر جديد يعود استهلاك الحساب إلى الصفر تلقائياً.",kb([("✅ نعم","n:m:1"),("🚫 لا","n:m:0")],[("❌ إلغاء","a")])
 def wiz_limit_screen():
     return "👥 <b>حد المتصلين معاً</b>",kb([("♾ بلا حد","n:c:0"),("1","n:c:1"),("2","n:c:2"),("3","n:c:3")],[("✍️ رقم مخصص","n:cc")],[("❌ إلغاء","a")])
 def wiz_confirm_screen(w):
@@ -541,6 +661,10 @@ def wiz_next(w):
         return wiz_days_screen()
     if "quota" not in w:
         return wiz_quota_screen()
+    if "monthly" not in w:
+        if can("acc.monthly"):
+            return wiz_monthly_screen()
+        w["monthly"]=0
     if w["proto"]=="ssh" and "limit" not in w:
         return wiz_limit_screen()
     return wiz_confirm_screen(w)
@@ -580,6 +704,8 @@ def wiz(ctx,p):
             w["quota"]=float(p[1])
         elif st=="qc":
             return ask_text(ctx,"w_quota",None,"n:x")
+        elif st=="m":
+            w["monthly"]=1 if p[1]=="1" else 0
         elif st=="c":
             w["limit"]=int(p[1])
         elif st=="cc":
@@ -593,7 +719,7 @@ def wiz_create(ctx,w):
     uid=ctx["uid"]
     if not all(k in w for k in ("proto","transport","name","days","quota")):
         return wiz_next(w)
-    body={"proto":w["proto"],"name":w["name"],"days":w["days"],"quota_gb":w["quota"],"conn_limit":w.get("limit",0),"transport":w["transport"],"tls":w["tls"],"note":""}
+    body={"proto":w["proto"],"name":w["name"],"days":w["days"],"quota_gb":w["quota"],"conn_limit":w.get("limit",0),"transport":w["transport"],"tls":w["tls"],"monthly":w.get("monthly",0),"note":""}
     s,j=icall(A.create,body)
     if s>=400:
         ctx["toast"]=etext(j)[2:]
@@ -604,7 +730,9 @@ def wiz_create(ctx,w):
     WIZ.pop(uid,None)
     aud(ctx,"account-create","%s %s"%(w["name"],w["proto"]))
     ctx["toast"]="✅ تم إنشاء الحساب"
-    return acc_detail(w["name"])
+    if can("acc.view"):
+        return acc_detail(w["name"])
+    return "✅ <b>تم إنشاء الحساب</b> <code>%s</code>"%esc(w["name"]),kb([("➕ إنشاء حساب آخر","n:start")],[("🏠 الرئيسية","h")])
 def wiz_text(ctx,k,text):
     w=WIZ.setdefault(ctx["uid"],{})
     if k=="w_name":
@@ -640,6 +768,9 @@ def combo_screen():
     for i,c in enumerate(ci):
         ico="🟢" if c["enabled"] and c["avail"] else "🔴" if not c["enabled"] else "⚪"
         btn.append((ico+" "+CLB.get(c["p"],c["p"])+" · "+MLB.get(c["m"],c["m"]),"c:t:%d"%i))
+    if not can("proto.toggle"):
+        L=L[:3]+["للعرض فقط؛ تفعيل التركيبات وتعطيلها غير متاح لك.","","\n".join(b[0] for b in btn)]
+        return "\n".join(L),kb([("🏠 الرئيسية","h")])
     rows=[btn[i:i+2] for i in range(0,len(btn),2)]
     return "\n".join(L),kb(*rows,[("🏠 الرئيسية","h")])
 def combo_route(ctx,p):
@@ -677,12 +808,13 @@ def api_snap():
 def api_screen():
     s=api_snap()
     L=["🔌 <b>API ورابط الاشتراك</b>","","API: %s · الاشتراك: %s"%("🟢 مفعّل" if s.get("api_on") else "🔴 معطّل","🟢 مفعّل" if s.get("sub_on") else "🔴 معطّل")]
-    rows=[[("🔴 تعطيل API" if s.get("api_on") else "🟢 تفعيل API","k:a:%d"%(0 if s.get("api_on") else 1)),("🔴 تعطيل الاشتراك" if s.get("sub_on") else "🟢 تفعيل الاشتراك","k:u:%d"%(0 if s.get("sub_on") else 1))]]
+    rows=[[("🔴 تعطيل API" if s.get("api_on") else "🟢 تفعيل API","k:a:%d"%(0 if s.get("api_on") else 1)),("🔴 تعطيل الاشتراك" if s.get("sub_on") else "🟢 تفعيل الاشتراك","k:u:%d"%(0 if s.get("sub_on") else 1))]] if can("api.switch") else []
     if s.get("api_on"):
         L.append("روابط API: <b>%d</b>"%len(s["keys"]))
         for k in s["keys"]:
             rows.append([("%s %s · %d طلب"%("🔗" if k["enabled"] else "⏸",k["name"],k["hits"]),"k:K:"+k["id"])])
-        rows.append([("➕ إضافة رابط API","k:new")])
+        if can("api.create"):
+            rows.append([("➕ إضافة رابط API","k:new")])
     L.append("\nℹ️ إعداد الكونفيجات التي تصل كل رابط يتم من اللوحة.")
     return "\n".join(L),kb(*rows,[("🏠 الرئيسية","h")])
 def key_screen(kid):
@@ -696,10 +828,16 @@ def key_screen(kid):
        "🧱 البنية: %s"%("JSON" if k["structure"]=="json" else "روابط"),
        "🔒 التشفير: %s"%("مفعّل" if k["enc_on"] else "معطّل"),"🔑 كلمة المرور: %s"%("مفعّلة" if k["pw_on"] else "معطّلة")]
     i=kid
-    mk=kb([("▶️ تشغيل" if not k["enabled"] else "⏸ إيقاف","k:K:%s:en"%i),("✏️ تسمية","k:K:%s:nm"%i)],
-          [("🧱 البنية: "+("روابط" if k["structure"]=="json" else "JSON"),"k:K:%s:st"%i)],
-          [("🔒 التشفير","k:K:%s:ek"%i),("🔑 كلمة المرور","k:K:%s:pw"%i)],
-          [("🔄 رابط جديد","k:K:%s:rg"%i),("🗑 حذف","k:K:%s:dl"%i)],[("◀️ API","k"),("🏠","h")])
+    rows=[]
+    if can("api.edit"):
+        rows.append([("▶️ تشغيل" if not k["enabled"] else "⏸ إيقاف","k:K:%s:en"%i),("✏️ تسمية","k:K:%s:nm"%i)])
+        rows.append([("🧱 البنية: "+("روابط" if k["structure"]=="json" else "JSON"),"k:K:%s:st"%i)])
+    if can("api.security"):
+        rows.append([("🔒 التشفير","k:K:%s:ek"%i),("🔑 كلمة المرور","k:K:%s:pw"%i)])
+    tw=[b for p,b in (("api.security",("🔄 رابط جديد","k:K:%s:rg"%i)),("api.delete",("🗑 حذف","k:K:%s:dl"%i))) if can(p)]
+    if tw:
+        rows.append(tw)
+    mk=kb(*rows,[("◀️ API","k"),("🏠","h")])
     return "\n".join(L),mk
 def secret_msg(ctx,title,val,note):
     send(ctx["tok"],ctx["chat"],"%s\n<code>%s</code>\n\n%s"%(title,esc(val),note),kb([("🗑 حذف هذه الرسالة","e")]))
@@ -821,10 +959,16 @@ def set_screen():
        "🌐 صفحة الحساب العامة: %s%s"%("🟢 مفعّلة" if pub else "🔴 معطّلة",(" · الرابط: "+("بالرمز" if tokm else "بالاسم")) if pub else ""),
        "📢 رسالة ترحيب SSH: %s"%("🟢 مفعّلة" if bn else "🔴 معطّلة"),
        "","ℹ️ المظهر والأمان والنطاق والمنفذ وإعادة الضبط والحذف من اللوحة نفسها."]
-    return "\n".join(L),kb([("✏️ السقف الشهري","g:cap"),("📐 اجعل الأساس: "+("الإجمالي" if basis=="out" else "الصادر فقط"),"g:basis:"+("total" if basis=="out" else "out"))],
-        [("🔢 طريقة عدّ المتصلين","g:cm")],
-        [("🌐 الصفحة العامة: "+("تعطيل" if pub else "تفعيل"),"g:pub:%d"%(0 if pub else 1)),("🔑 اجعل الرابط "+("بالاسم" if tokm else "بالرمز"),"g:tok:%d"%(0 if tokm else 1))],
-        [("📢 رسالة الترحيب: "+("تعطيل" if bn else "تفعيل"),"g:bn:%d"%(0 if bn else 1))],[("🏠 الرئيسية","h")])
+    rows=[]
+    if can("set.cap"):
+        rows.append([("✏️ السقف الشهري","g:cap"),("📐 اجعل الأساس: "+("الإجمالي" if basis=="out" else "الصادر فقط"),"g:basis:"+("total" if basis=="out" else "out"))])
+    if can("set.conn"):
+        rows.append([("🔢 طريقة عدّ المتصلين","g:cm")])
+    if can("set.public"):
+        rows.append([("🌐 الصفحة العامة: "+("تعطيل" if pub else "تفعيل"),"g:pub:%d"%(0 if pub else 1)),("🔑 اجعل الرابط "+("بالاسم" if tokm else "بالرمز"),"g:tok:%d"%(0 if tokm else 1))])
+    if can("set.banner"):
+        rows.append([("📢 رسالة الترحيب: "+("تعطيل" if bn else "تفعيل"),"g:bn:%d"%(0 if bn else 1))])
+    return "\n".join(L),kb(*rows,[("🏠 الرئيسية","h")])
 def set_apply(ctx,body,ok):
     s,j=icall(A.settings_set,body)
     if s>=400:
@@ -865,7 +1009,7 @@ def sys_screen():
     if busy:
         L.append("\n⏳ توجد عملية تحديث أو تثبيت جارية الآن.")
     L.append("\nℹ️ إعادة الضبط والحذف والأمان تحتاج الدخول إلى اللوحة.")
-    return "\n".join(L),kb([("🔄 إعادة تشغيل اللوحة","y:rs")],[("⬆️ تحديث اللوحة","y:up")],[("🔃 تحديث الشاشة","y"),("🏠 الرئيسية","h")])
+    return "\n".join(L),kb([("🔄 إعادة تشغيل اللوحة","y:rs")] if can("sys.restart") else None,[("⬆️ تحديث اللوحة","y:up")] if can("sys.update") else None,[("🔃 تحديث الشاشة","y"),("🏠 الرئيسية","h")])
 def set_notice(ctx,kind):
     with NL:
         A.put("tg_notice",json.dumps({"chat":ctx["chat"],"kind":kind,"ver":A.VERSION,"ts":int(time.time())}))
@@ -987,7 +1131,61 @@ def sys_route(ctx,p):
         set_notice(ctx,"update")
         return "⏳ <b>جارٍ التحديث…</b>\nقد يستغرق دقيقة أو أكثر، وسأخبرك عند الانتهاء.",None
     return sys_screen()
+# ---------------- logs ----------------
+def logs_screen():
+    ids=[x["id"] for x in A.log_sources()]
+    return "📜 <b>السجلات</b>\n\nاختر سجلاً لعرض آخر أسطره (للقراءة فقط).\n⚠️ قد تحتوي السجلات عناوين IP وأسماء حسابات.",kb(*[[(LGN.get(i,i),"lg:"+i)] for i in ids],[("🏠 الرئيسية","h")])
+def log_view(i):
+    if i not in A.LOGS:
+        return logs_screen()
+    lines=A.log_text(i,60).splitlines()
+    out=[]
+    n=0
+    for l in reversed(lines):
+        e=esc(l[:300])
+        if n+len(e)+1>3300:
+            break
+        out.append(e)
+        n+=len(e)+1
+    body="\n".join(reversed(out)) or "— السجل فارغ —"
+    return "📜 <b>%s</b>  <code>%s</code>\n<pre>%s</pre>"%(esc(LGN.get(i,i)),fclock(),body),kb([("🔄 تحديث","lg:"+i),("◀️ السجلات","lg")],[("🏠 الرئيسية","h")])
 # ---------------- dispatch ----------------
+def need_of(p):
+    """The permission an action of the buttons needs: a name, a tuple (any of them) or None. Checked before the action runs,
+    so a crafted callback of a button that was never shown to the admin is refused too."""
+    k=p[0]
+    n=len(p)
+    if k=="s":
+        return "stats.view"
+    if k=="a":
+        return ("acc.view","acc.create")
+    if k in ("l","d"):
+        return "acc.view"
+    if k=="x":
+        return {"tg":"acc.toggle","rs":"acc.reset","rn":"acc.renew","q":"acc.quota","cl":"acc.quota","nt":"acc.note","rg":"acc.regen","dl":"acc.delete","nf":"acc.info","mr":"acc.monthly"}.get(p[2] if n>2 else "","acc.view")
+    if k=="n":
+        return "acc.create"
+    if k=="c":
+        return "proto.toggle" if n>1 and p[1] in ("t","y") else "proto.view"
+    if k=="k":
+        if n==1:
+            return "api.view"
+        if p[1] in ("a","u"):
+            return "api.switch"
+        if p[1]=="new":
+            return "api.create"
+        act=p[3] if n>3 else ""
+        return {"en":"api.edit","nm":"api.edit","st":"api.edit","ek":"api.security","pw":"api.security","rg":"api.security","dl":"api.delete"}.get(act,"api.view")
+    if k=="g":
+        sub=p[1] if n>1 else ""
+        return {"cap":"set.cap","basis":"set.cap","cm":"set.conn","pub":"set.public","tok":"set.public","bn":"set.banner"}.get(sub,"set.view")
+    if k=="y":
+        sub=p[1] if n>1 else ""
+        return {"rs":"sys.restart","up":"sys.update"}.get(sub,"sys.view")
+    if k=="lg":
+        return "logs.view"
+    return None
+TEXT_NEED={"search":"acc.view","w_name":"acc.create","w_days":"acc.create","w_quota":"acc.create","w_limit":"acc.create","x_rn":"acc.renew","x_q":"acc.quota","x_cl":"acc.quota","x_nt":"acc.note","g_cap":"set.cap","k_name":"api.edit","k_ek":"api.security","k_pw":"api.security"}
 def route_cb(ctx,d):
     p=d.split(":")
     k=p[0]
@@ -995,6 +1193,18 @@ def route_cb(ctx,d):
     CONV.pop(uid,None)
     if k!="n":
         WIZ.pop(uid,None)
+    need=need_of(p)
+    if need:
+        names=need if isinstance(need,tuple) else (need,)
+        if not can_any(*names):
+            deny(ctx,names[0])
+            return home()
+    if k=="me":
+        return me_screen(ctx)
+    if k=="w":
+        return welcome(ctx)
+    if k=="lg":
+        return log_view(p[1]) if len(p)>1 else logs_screen()
     if k=="s":
         return stats_screen()
     if k=="a":
@@ -1031,6 +1241,10 @@ def text_in(ctx,cv,text):
     k=cv["k"]
     a=cv.get("a")
     uid=ctx["uid"]
+    need=TEXT_NEED.get(k)
+    if need and not can(need):
+        deny(ctx,need)
+        return home()
     if k=="search":
         SRCH[uid]=text[:40]
         return acc_list(ctx,"q",0)
@@ -1081,7 +1295,7 @@ def try_login(ctx,text):
         auth_save()
         aud(ctx,"login")
         ctx["mid"]=None
-        show(ctx,*home())
+        show(ctx,*welcome(ctx))
         return
     PWF[uid]=[f[0]+1,f[1]]
     aud(ctx,"login-failed")
@@ -1090,6 +1304,7 @@ def on_message(tok,m):
     ctx=who(tok,m.get("from"),m.get("chat"))
     if not ctx:
         return
+    TL.ctx=ctx
     text=(m.get("text") or "").strip()
     mid=m.get("message_id")
     uid=ctx["uid"]
@@ -1106,7 +1321,8 @@ def on_message(tok,m):
     if text.startswith("/") or not cv or time.time()-cv["ts"]>600:
         CONV.pop(uid,None)
         WIZ.pop(uid,None)
-        show(ctx,*home())
+        cmd=text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        show(ctx,*(home() if cmd=="/menu" else welcome(ctx)))
         return
     CONV.pop(uid,None)
     delmsg(tok,ctx["chat"],mid)
@@ -1119,6 +1335,7 @@ def on_cb(tok,q):
     ctx=who(tok,q.get("from"),m.get("chat"))
     if not ctx:
         return
+    TL.ctx=ctx
     ctx["mid"]=m.get("message_id")
     if not ctx["mid"]:
         return
@@ -1200,7 +1417,9 @@ def view():
     except ValueError:
         bot={}
     linked=bool(TOKEN_RE.fullmatch(A.get("tg_token","")))
-    return {"on":A.get("tg_on","0")=="1" and linked,"linked":linked,"bot":bot if linked else {},"admins":admins(),"pw_on":A.get("tg_pw_on","0")=="1","pw_set":bool(A.get("tg_pw_hash","")),"pw_ttl":pw_ttl(),"ttls":list(TTLS),"running":bool(ST["running"]),"error":ST["error"]}
+    return {"on":A.get("tg_on","0")=="1" and linked,"linked":linked,"bot":bot if linked else {},"admins":admins(),"pw_on":A.get("tg_pw_on","0")=="1","pw_set":bool(A.get("tg_pw_hash","")),"pw_ttl":pw_ttl(),"ttls":list(TTLS),"running":bool(ST["running"]),"error":ST["error"],
+        "acl":{u:dict(zip(("role","perms"),acl_of(u))) for u in admins()},
+        "perms":[{"g":g,"items":[{"k":k,"d":d} for k,d in items]} for g,_,items in PERMS],"deps":DEPS,"defaults":DEF}
 def web_get():
     return jsonify(view())
 def web_link():
@@ -1226,6 +1445,32 @@ def web_unlink():
     A.puts({"tg_token":"","tg_bot":"{}","tg_on":"0","tg_off":""})
     A.audit("tgbot-unlink")
     return jsonify(view())
+def acl_merge(final,old,change):
+    """The new ACL for the final admin list. A listed admin from before roles existed is frozen as an owner; a newly added one is
+    a sub-admin with the default permissions, or the owner when the panel has no owner yet. `change` is {user:{role,perms}}."""
+    cur=acl_all()
+    out={}
+    for u in final:
+        e=cur.get(u)
+        if isinstance(e,dict) and e.get("r") in ("owner","sub"):
+            out[u]={"r":e["r"],"p":norm(e.get("p") or [])}
+        elif u in old:
+            out[u]={"r":"owner","p":list(ALL)}
+    if change is not None:
+        if not isinstance(change,dict):
+            return None
+        for u,e in change.items():
+            u=str(u).strip().lstrip("@").lower()
+            if u not in final or not isinstance(e,dict) or e.get("role") not in ("owner","sub"):
+                return None
+            perms=e.get("perms")
+            if perms is not None and not isinstance(perms,list):
+                return None
+            out[u]={"r":e["role"],"p":norm(perms if perms is not None else DEF)}
+    for u in final:
+        if u not in out:
+            out[u]={"r":"owner","p":list(ALL)} if not any(v["r"]=="owner" for v in out.values()) else {"r":"sub","p":norm(DEF)}
+    return out
 def web_settings():
     d=request.get_json(silent=True) or {}
     upd={}
@@ -1241,12 +1486,22 @@ def web_settings():
         if len(out)>MAX_ADMINS:
             return A.err("too_many")
         pn=pins()
-        gone=[u for u in admins() if u not in out]
+        old=admins()
+        gone=[u for u in old if u not in out]
         for u in gone:
             if u in pn:
                 revoke(pn.pop(u))
         upd["tg_admins"]=",".join(out)
         upd["tg_pins"]=json.dumps(pn)
+        acl_new=acl_merge(out,old,d.get("acl"))
+        if acl_new is None:
+            return A.err("bad_values")
+        upd["tg_acl"]=json.dumps(acl_new)
+    elif "acl" in d:
+        acl_new=acl_merge(admins(),admins(),d.get("acl"))
+        if acl_new is None:
+            return A.err("bad_values")
+        upd["tg_acl"]=json.dumps(acl_new)
     pw=str(d.get("password") or "").strip() if "password" in d else ""
     if pw and not PW_RE.fullmatch(pw):
         return A.err("bot_pw")
@@ -1274,6 +1529,8 @@ def web_settings():
         if "tg_pw_hash" in upd or "tg_pw_on" in upd:
             revoke()
         A.audit("tgbot-settings",",".join(sorted(k for k in upd if k not in ("tg_pw_hash",))))
+        if "tg_acl" in upd:
+            A.audit("tgbot-acl",json.dumps({u:(v["r"],len(v["p"])) for u,v in json.loads(upd["tg_acl"]).items()}))
     return jsonify(view())
 def setup(g):
     global A
