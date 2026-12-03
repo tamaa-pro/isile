@@ -179,10 +179,14 @@ def _ip():
 def base_profile(r,tls=None,net=None):
     """The profile exactly as the panel itself would hand it out, for the given tls flag / network (None = the account's own)."""
     p=dict(PROFILE)
-    dom=A.host()
+    try:
+        rem=A.nodes.profile(r["node"]) if r["node"] else None   # an account on another server is handed out with that server's details
+    except (KeyError,IndexError):
+        rem=None
+    dom=rem["host"] if rem else A.host()
     pr=r["proto"]
     tr=r["transport"]
-    own_tls=bool(A.tls_on() and r["tls"] in ("tls","both"))
+    own_tls=bool((rem["tls_on"] if rem else A.tls_on()) and r["tls"] in ("tls","both"))
     if tr in ("direct","dns","slowdns"):
         own_tls=False
     if tr=="ssl":
@@ -201,15 +205,21 @@ def base_profile(r,tls=None,net=None):
         elif tr=="ssl":
             p["port"]=443
         elif tr=="direct":
-            p["port"]=A.ssh_port()
+            p["port"]=rem["ssh_port"] if rem else A.ssh_port()
         elif tr=="dns":
-            fl,rs,rt=A.vaydns_client_args(_ip())
-            idle,keep,_=A.vaydns_adv()
-            p.update(host=A.vaydns_domain(),port=22,dns="vaydns",dnsTransport=fl[1:],dnsResolver=rs,dnsRecord=rt,dnsPubkey=A.vaydns_pub() or "",
+            if rem:
+                fl,rs,rt=rem["vd"]["args"]
+                idle,keep=rem["vd"]["adv"]
+                vd,vp=rem["vd"]["domain"],rem["vd"]["pub"]
+            else:
+                fl,rs,rt=A.vaydns_client_args(_ip())
+                idle,keep,_=A.vaydns_adv()
+                vd,vp=A.vaydns_domain(),A.vaydns_pub() or ""
+            p.update(host=vd,port=22,dns="vaydns",dnsTransport=fl[1:],dnsResolver=rs,dnsRecord=rt,dnsPubkey=vp,
                      dnsIdle=str(idle) if idle else "",dnsKeepalive=str(keep) if keep else "")
         elif tr=="slowdns":
-            ip=_ip()
-            p.update(host=A.slowdns_domain(),port=22,dns="slowdns",dnsPubkey=A.slowdns_pub() or "",dnsResolver="%s:%d"%(ip,A.VAYDNS_PORT) if A.IPV4_RE.fullmatch(ip or "") else "")
+            ip=(rem["ip"] if rem else _ip())
+            p.update(host=rem["sd"]["domain"] if rem else A.slowdns_domain(),port=22,dns="slowdns",dnsPubkey=rem["sd"]["pub"] if rem else (A.slowdns_pub() or ""),dnsResolver="%s:%d"%(ip,A.VAYDNS_PORT) if A.IPV4_RE.fullmatch(ip or "") else "")
         if tr in ("dns","slowdns"):
             p["sni"]=dom if use else ""
         return p

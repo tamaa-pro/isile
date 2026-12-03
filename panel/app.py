@@ -9,6 +9,7 @@ from werkzeug.security import generate_password_hash,check_password_hash
 import sshconn
 import apisub
 import tgbot
+import nodes
 BASE=os.path.dirname(os.path.abspath(__file__))
 APPDIR=os.path.dirname(BASE)
 DATA="/var/lib/vpnpanel"
@@ -123,6 +124,14 @@ CREATE INDEX IF NOT EXISTS login_log_ts ON login_log(ts);""")
         c.execute("ALTER TABLE accounts ADD COLUMN monthly INTEGER NOT NULL DEFAULT 0")
     if "mkey" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN mkey TEXT NOT NULL DEFAULT ''")
+    if "creator" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN creator TEXT NOT NULL DEFAULT ''")
+    if "node" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN node TEXT NOT NULL DEFAULT ''")
+    if "rev" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN rev INTEGER NOT NULL DEFAULT 1")
+    if "ctr" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN ctr INTEGER NOT NULL DEFAULT 0")
     for r in c.execute("SELECT name FROM accounts WHERE ptoken=''").fetchall():
         c.execute("UPDATE accounts SET ptoken=? WHERE name=?",(new_token(),r["name"]))
     c.execute("UPDATE accounts SET transport='direct',tls='plain' WHERE proto='ssh' AND transport='ssl' AND tls='plain'")
@@ -879,7 +888,7 @@ def placeholder(sk,p,m):
 def xray_conf(c):
     sk=get("secret_key")
     cl={(p,m,n):[] for p in V2 for m in MODES for n in V2NETS}
-    for r in c.execute("SELECT * FROM accounts WHERE status='active' AND proto IN ('vless','vmess','trojan') ORDER BY name"):
+    for r in c.execute("SELECT * FROM accounts WHERE status='active' AND node='' AND proto IN ('vless','vmess','trojan') ORDER BY name"):
         net=r["transport"] if r["transport"] in V2NETS else "ws"
         for m in (MODES if r["tls"]=="both" else (r["tls"],)):
             if (r["proto"],m,net) in cl:
@@ -1014,7 +1023,7 @@ def reconcile(c):
                 continue
             c.execute("UPDATE accounts SET status=? WHERE name=?",(new,r["name"]))
             c.commit()
-            if r["proto"]=="ssh":
+            if r["proto"]=="ssh" and not r["node"]:
                 ssh_lock(r["name"],new!="active")
         c.commit()
         xray_sync(c)
@@ -1023,6 +1032,8 @@ def month_key():
 def monthly_reset(c):
     """Accounts with the monthly switch on get their usage back to zero when a new month starts (panel time zone).
     Turning the switch on mid-month only records the current month, it never resets at once."""
+    if nodes.NODEM[0]:
+        return
     cur=month_key()
     with LOCK:
         rows=c.execute("SELECT name,mkey FROM accounts WHERE monthly=1 AND mkey!=?",(cur,)).fetchall()
@@ -1031,7 +1042,7 @@ def monthly_reset(c):
         collect(c)
         for r in rows:
             if r["mkey"]:
-                c.execute("UPDATE accounts SET up=0,down=0,mkey=? WHERE name=?",(cur,r["name"]))
+                c.execute("UPDATE accounts SET up=0,down=0,mkey=?,rev=rev+1,ctr=ctr+1 WHERE name=?",(cur,r["name"]))
                 audit("account-monthly-reset",r["name"])
             else:
                 c.execute("UPDATE accounts SET mkey=? WHERE name=?",(cur,r["name"]))
@@ -1201,7 +1212,7 @@ def conn_cycle():
     global CONN
     c=db()
     try:
-        rows=c.execute("SELECT name,proto,uid,status,conn_limit,transport FROM accounts").fetchall()
+        rows=c.execute("SELECT name,proto,uid,status,conn_limit,transport FROM accounts WHERE node=''").fetchall()
         m=c.execute("SELECT v FROM settings WHERE k='conn_mode'").fetchone()
     finally:
         c.close()
@@ -1521,6 +1532,10 @@ def fail(ip):
         FAILS.pop(k,None)
     f=FAILS.get(ip,[0,now])
     FAILS[ip]=[f[0]+1,now]
+@app.before_request
+def node_gate():
+    if nodes.NODEM[0] and not (request.path=="/login" and request.method=="GET"):
+        return Response("This server is managed by a master panel.",404)
 @app.after_request
 def headers(r):
     if request.path.startswith("/static/fa/"):
@@ -2321,7 +2336,7 @@ def do_reset():
     with LOCK:
         c=db()
         try:
-            for r in c.execute("SELECT name,proto FROM accounts").fetchall():
+            for r in c.execute("SELECT name,proto FROM accounts WHERE node=''").fetchall():
                 if r["proto"]=="ssh":
                     ssh_del(r["name"])
             c.execute("DELETE FROM accounts")
@@ -2394,7 +2409,7 @@ def comp_accounts(c,comp):
     q={"xray":"proto IN ('vless','vmess','trojan')","wsbridge":"proto='ssh' AND transport='ws'","udpcustom":"proto='ssh' AND transport='udp'","vaydns":"transport='dns'","slowdns":"transport='slowdns'"}.get(comp)
     if not q:
         return 0
-    return c.execute("SELECT COUNT(*) n FROM accounts WHERE "+q).fetchone()["n"]
+    return c.execute("SELECT COUNT(*) n FROM accounts WHERE node='' AND ("+q+")").fetchone()["n"]
 @app.get("/api/components")
 @auth
 def comps_get():
@@ -2553,7 +2568,7 @@ def lst():
     c=db()
     rows=[]
     for r in c.execute("SELECT * FROM accounts ORDER BY created DESC"):
-        o={k:r[k] for k in ("name","proto","status","manual","created","expires","quota","up","down","note","tls","transport","public","monthly")}
+        o={k:r[k] for k in ("name","proto","status","manual","created","expires","quota","up","down","note","tls","transport","public","monthly","node","creator")}
         cn=CONN.get(r["name"],{})
         o["conn"]=cn.get("n",0)
         o["conn_x"]=conn_x(r["name"])
@@ -2562,6 +2577,10 @@ def lst():
         o["active"]=is_live(r["name"],r["proto"],r["status"],cn.get("sess",0))
         o["flow"]=is_flow(r["name"],r["proto"],o["active"])
         o["sp_up"],o["sp_down"]=speed_of(r["name"]) if o["active"] else (0,0)
+        if r["node"]:
+            lv=nodes.live_of(r["node"],r["name"])
+            o["conn"],o["conn_x"],o["active"],o["flow"]=(lv[0] if lv else 0),0,bool(lv),bool(lv and lv[4])
+            o["sp_up"],o["sp_down"]=(lv[2],lv[3]) if lv else (0,0)
         rows.append(o)
     c.close()
     return jsonify(rows)
@@ -2617,6 +2636,8 @@ def info(name):
     c.close()
     if not r:
         return err("not_found",404)
+    if r["node"]:
+        return nodes.remote_info(r)
     dom=host()
     t_on=tls_on()
     s=r["secret"]
@@ -2744,6 +2765,13 @@ def create():
         return err("bad_name")
     if name in RESERVED:
         return err("name_reserved")
+    creator=str(d.get("_creator") or "")   # the bot sets it to the Telegram admin who creates the account
+    if not re.fullmatch(r"[a-z][a-z0-9_]{4,31}",creator):
+        creator=""
+    nid=str(d.get("node") or "").strip()
+    if nid and not nodes.usable(nid):
+        return err("bad_node")
+    t_on=nodes.tls_on(nid) if nid else tls_on()
     pc=parse_common(d,True)
     if pc is None:
         return err("bad_values")
@@ -2767,9 +2795,9 @@ def create():
         tls="plain"
     elif transport=="ssl":
         tls="tls"
-        if not tls_on():
+        if not t_on:
             return err("combo_disabled",400,"sshssl:tls")
-    dk=keys_denied(acct_keys(proto,transport,tls))
+    dk=nodes.keys_denied(nid,acct_keys(proto,transport,tls)) if nid else keys_denied(acct_keys(proto,transport,tls))
     if dk:
         return err("combo_disabled",400,dk)
     sec=str(d.get("secret") or "").strip()
@@ -2789,7 +2817,7 @@ def create():
             if c.execute("SELECT 1 FROM accounts WHERE name=?",(name,)).fetchone():
                 return err("name_taken")
             uid=None
-            if proto=="ssh":
+            if proto=="ssh" and not nid:
                 if sysuser_exists(name):
                     return err("name_reserved")
                 try:
@@ -2798,10 +2826,12 @@ def create():
                 except RuntimeError as e:
                     return err("system",400,str(e))
             now=int(time.time())
-            c.execute("INSERT INTO accounts(name,proto,secret,uid,created,expires,quota,note,status,tls,transport,conn_limit,public,ptoken,monthly,mkey) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?)",(name,proto,sec,uid,now,pc["expires"],pc["quota"],note,tls,transport,pc["conn_limit"],pub,new_token(),pc.get("monthly",0),month_key() if pc.get("monthly") else ""))
+            c.execute("INSERT INTO accounts(name,proto,secret,uid,created,expires,quota,note,status,tls,transport,conn_limit,public,ptoken,monthly,mkey,node,creator) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?)",(name,proto,sec,uid,now,pc["expires"],pc["quota"],note,tls,transport,pc["conn_limit"],pub,new_token(),pc.get("monthly",0),month_key() if pc.get("monthly") else "",nid,creator))
             c.commit()
-            audit("account-create","%s %s"%(name,proto))
-            if proto=="ssh":
+            audit("account-create","%s %s%s"%(name,proto,(" node="+nid) if nid else ""))
+            if nid:
+                pass
+            elif proto=="ssh":
                 collect(c)
                 nft_apply(c)
             else:
@@ -2819,7 +2849,8 @@ def edit(name):
             r=c.execute("SELECT * FROM accounts WHERE name=?",(name,)).fetchone()
             if not r:
                 return err("not_found",404)
-            collect(c)
+            if not r["node"]:
+                collect(c)
             sets={}
             sec=None
             if d.get("regen"):
@@ -2860,11 +2891,11 @@ def edit(name):
                 sets["tls"]="plain"
             elif r["proto"]=="ssh" and ntr=="ssl":
                 sets["tls"]="tls"
-                if ntr!=r["transport"] and not tls_on():
+                if ntr!=r["transport"] and not (nodes.tls_on(r["node"]) if r["node"] else tls_on()):
                     return err("combo_disabled",400,"sshssl:tls")
             ntls=sets.get("tls",r["tls"])
             if (ntls,ntr)!=(r["tls"],r["transport"]):
-                dk=keys_denied(acct_keys(r["proto"],ntr,ntls))
+                dk=nodes.keys_denied(r["node"],acct_keys(r["proto"],ntr,ntls)) if r["node"] else keys_denied(acct_keys(r["proto"],ntr,ntls))
                 if dk:
                     return err("combo_disabled",400,dk)
             if "note" in d:
@@ -2876,12 +2907,14 @@ def edit(name):
             if d.get("reset"):
                 sets["up"]=0
                 sets["down"]=0
+                sets["ctr"]=r["ctr"]+1
             if sets:
+                sets["rev"]=r["rev"]+1
                 c.execute("UPDATE accounts SET "+",".join(k+"=?" for k in sets)+" WHERE name=?",list(sets.values())+[name])
                 c.commit()
             if sets:
-                audit("account-edit","%s %s"%(name,",".join(k for k in sorted(sets) if k not in ("up","down","mkey"))))
-            if sec and r["proto"]=="ssh":
+                audit("account-edit","%s %s"%(name,",".join(k for k in sorted(sets) if k not in ("up","down","mkey","rev","ctr"))))
+            if sec and r["proto"]=="ssh" and not r["node"]:
                 ssh_pass(name,sec)
             reconcile(c)
         finally:
@@ -2896,14 +2929,19 @@ def delete(name):
             r=c.execute("SELECT * FROM accounts WHERE name=?",(name,)).fetchone()
             if not r:
                 return err("not_found",404)
-            collect(c)
-            if r["proto"]=="ssh":
+            rem=bool(r["node"])
+            if not rem:
+                collect(c)
+            if r["proto"]=="ssh" and not rem:
                 ssh_del(name)
             c.execute("DELETE FROM accounts WHERE name=?",(name,))
+            c.execute("DELETE FROM node_links WHERE name=?",(name,))
             apisub.on_delete(c,name)
             c.commit()
             audit("account-delete",name)
-            if r["proto"]=="ssh":
+            if rem:
+                pass
+            elif r["proto"]=="ssh":
                 nft_apply(c)
             else:
                 xray_sync(c)
@@ -3031,6 +3069,7 @@ def public_page(name):
     return render_template("public.html",name=name,version=VERSION,tz=panel_tz())
 apisub.setup(globals())
 tgbot.setup(globals())
+nodes.setup(globals())
 def main():
     cmd=sys.argv[1] if len(sys.argv)>1 else "serve"
     init_db()
@@ -3101,6 +3140,8 @@ def main():
             sys.exit(1)
         audit("system-reset-terminal")
         return
+    if cmd=="node-join":
+        sys.exit(nodes.join_cli())
     if cmd=="setselfsigned":
         put("selfsigned","1")
         return
@@ -3144,7 +3185,10 @@ def main():
     threading.Thread(target=worker,daemon=True).start()
     threading.Thread(target=conn_worker,daemon=True).start()
     threading.Thread(target=udp_follow,daemon=True).start()
-    tgbot.start()
+    if get("node_mode")=="1":
+        nodes.start_agent()
+    else:
+        tgbot.start()
     from waitress import serve
     serve(app,host="127.0.0.1",port=8000,threads=8)
 if __name__=="__main__":

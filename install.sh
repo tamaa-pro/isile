@@ -247,8 +247,13 @@ step_end
 if [ "$MODE" = update ]; then msg="isile updated successfully ($OLDV $g_arr $NEWV)"; else msg="isile $NEWV installed successfully"; fi
 {
 printf '\e[?25h\e[H\e[2J'
-banner_s "$([ "$MODE" = update ] && echo Updated || echo Installed)" "v$NEWV" "$c_g"
+banner_s "$([ "$NODE" = 1 ] && echo Node || { [ "$MODE" = update ] && echo Updated || echo Installed; })" "v$NEWV" "$c_g"
 printf '\n  %s%s  %s%s\n\n' "$c_bg" "$g_ok" "$msg" "$c_rs"
+if [ "$NODE" = 1 ]; then
+printf '  %s%-10s%s %s\n' "$c_d" "Master" "$c_rs" "${ISILE_NODE_URL:-$(dbget node_url)}"
+printf '  %s%-10s%s %s\n' "$c_d" "Version" "$c_rs" "$(chan_name)"
+printf '  %s%-10s%s %s\n' "$c_d" "Node" "$c_rs" "joined: manage it from the Servers page of the master panel"
+else
 printf '  %s%-10s%s %s%s%s\n' "$c_d" "Panel URL" "$c_rs" "$c_bc" "$PANEL_URL" "$c_rs"
 printf '  %s%-10s%s %s\n' "$c_d" "Version" "$c_rs" "$(chan_name)"
 if [ "$MODE" = update ]; then
@@ -256,6 +261,7 @@ printf '  %s%-10s%s %s\n' "$c_d" "Accounts" "$c_rs" "admin credentials were not 
 else
 printf '  %s%-10s%s %s\n' "$c_d" "Username" "$c_rs" "$ADMIN_USER"
 printf '  %s%-10s%s %s\n' "$c_d" "Password" "$c_rs" "$ADMIN_PASS"
+fi
 fi
 printf '\n'
 if [ "$MODE" = install ]; then
@@ -400,6 +406,8 @@ VAYDNS_DOM=""
 WANT_XRAY=1
 WANT_WS=1
 SELFSIGNED=no
+NODE=0   # ISILE_NODE_URL set: this server joins a master panel as an extra server (no questions, no panel exposed)
+[ -z "${ISILE_NODE_URL:-}" ] || NODE=1
 PANEL_PORT=2096
 PANEL_DOM=""
 PANEL_CF=0
@@ -418,9 +426,9 @@ N="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18
 sys.exit(0 if any(ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(n) for n in N) else 1)
 PYCF
 }
-q_text DOMAIN "Domain" "Enter a domain that points to this server to get HTTPS (TLS)."$'\n'"Press Enter to skip and use the server address without TLS." "" v_domain f_lower
+if [ "$NODE" = 1 ]; then DOMAIN="$(f_lower "${ISILE_NODE_DOMAIN:-}")"; R="$(v_domain "$DOMAIN")"; [ -z "$R" ] || die "invalid node domain $DOMAIN: $R"; else q_text DOMAIN "Domain" "Enter a domain that points to this server to get HTTPS (TLS)."$'\n'"Press Enter to skip and use the server address without TLS." "" v_domain f_lower; fi
 v_pdom(){ local r; r="$(v_domain "$1")"; if [ -n "$r" ]; then echo "$r"; elif [ -n "$1" ] && [ "$1" = "$DOMAIN" ]; then echo "The panel subdomain must be different from the main domain."; fi; }
-if [ -n "$DOMAIN" ]; then
+if [ -n "$DOMAIN" ] && [ "$NODE" != 1 ]; then
 if [ -n "${ISILE_PANEL_DOMAIN:-}" ]; then
 PANEL_DOM="$(f_lower "$ISILE_PANEL_DOMAIN")"
 R="$(v_pdom "$PANEL_DOM")"
@@ -430,7 +438,8 @@ q_text PANEL_DOM "Panel subdomain" "Optional: open the panel from its own subdom
 fi
 fi
 EMAIL=""
-if [ -n "$DOMAIN" ]; then
+if [ "$NODE" = 1 ]; then EMAIL="${ISILE_NODE_EMAIL:-}"
+elif [ -n "$DOMAIN" ]; then
 q_text EMAIL "Email for certificate notices" "Optional: Let's Encrypt sends expiry notices to this address."$'\n'"Press Enter to skip." ""
 else
 if q_yn "Self-signed certificate" "No domain: the panel is served over plain HTTP unless you create a self-signed certificate."$'\n'"It encrypts the connection, but the browser shows a warning once."$'\n'"Create one for the panel?"; then SELFSIGNED=yes; fi
@@ -446,9 +455,12 @@ fi
 PANEL_PORT=$((10#$PANEL_PORT))
 }
 # With a panel subdomain the panel is served on 443 and the port is only a fallback (kept at 2096 unless set with ISILE_PANEL_PORT).
-if [ -z "$PANEL_DOM" ] || [ -n "${ISILE_PANEL_PORT:-}" ]; then ask_port; fi
+if [ "$NODE" != 1 ] && { [ -z "$PANEL_DOM" ] || [ -n "${ISILE_PANEL_PORT:-}" ]; }; then ask_port; fi
+if [ "$NODE" = 1 ]; then ADMIN_USER=node; ADMIN_PASS="$(openssl rand -hex 16)"   # a node has no web interface: these are never used
+else
 q_text ADMIN_USER "Admin username" "The account you sign in to the panel with." "" v_user
 q_password ADMIN_PASS
+fi
 STEP="detecting server address"
 ui_msg "Detecting the server address..."
 SERVER_IP="$(detect_ip)"
@@ -460,8 +472,9 @@ ui_msg "Checking DNS for $DOMAIN..."
 DOM_IP="$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}' || true)"
 if [ "$SERVER_IP" != "$DOM_IP" ]; then
 if is_cf "$DOM_IP"; then
-q_yn "Cloudflare proxy detected" "$DOMAIN is behind the Cloudflare proxy (orange cloud), that is why it differs from this server ($SERVER_IP)."$'\n\n'"If certificate issuance fails, switch the record to DNS only (grey cloud), turn off Always Use HTTPS and run the installer again. The panel port must be one Cloudflare proxies: 2053, 2083, 2087, 2096 or 8443. Direct SSH and the other ports do not go through the proxy."$'\n\n'"Continue?" || ui_abort "Cancelled."
+[ "$NODE" = 1 ] || q_yn "Cloudflare proxy detected" "$DOMAIN is behind the Cloudflare proxy (orange cloud), that is why it differs from this server ($SERVER_IP)."$'\n\n'"If certificate issuance fails, switch the record to DNS only (grey cloud), turn off Always Use HTTPS and run the installer again. The panel port must be one Cloudflare proxies: 2053, 2083, 2087, 2096 or 8443. Direct SSH and the other ports do not go through the proxy."$'\n\n'"Continue?" || ui_abort "Cancelled."
 else
+[ "$NODE" != 1 ] || die "the domain $DOMAIN resolves to '${DOM_IP:-nothing}' but this server is $SERVER_IP: fix its A record (or leave the domain empty to use plain connections) and run the command again"
 q_yn "Domain does not point to this server" "$DOMAIN resolves to '${DOM_IP:-nothing}' but this server is $SERVER_IP."$'\n'"The certificate will fail until the A record is fixed."$'\n\n'"Continue anyway?" || ui_abort "Cancelled: the domain does not point to this server."
 fi
 fi
@@ -509,6 +522,7 @@ if [ "$(dbget comp_xray)" = 0 ]; then WANT_XRAY=0; fi
 if [ "$(dbget comp_wsbridge)" = 0 ]; then WANT_WS=0; fi
 DOMAIN="$(dbget domain)"
 PANEL_DOM="$(dbget panel_domain)"
+[ "$(dbget node_mode)" != 1 ] || NODE=1   # an updated node stays a node (its panel port stays closed)
 PANEL_PORT="$(dbget port_panel)"
 if ! [[ "$PANEL_PORT" =~ ^[0-9]{4,5}$ ]] || [ "$PANEL_PORT" -lt 1024 ] || [ "$PANEL_PORT" -gt 65535 ]; then PANEL_PORT=2080; python3 -c 'import sqlite3,sys;c=sqlite3.connect(sys.argv[1],timeout=30);c.execute("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",("port_panel","2080"));c.commit()' "$DATA/panel.db" || true; fi
 SERVER_IP="$(detect_ip)"
@@ -700,6 +714,11 @@ else
 if [ -n "$SERVER_IP" ]; then VPN_SERVER_IP="$SERVER_IP" "$APP/venv/bin/python" "$APP/panel/app.py" setserver >>"$LOG" 2>&1 || true; fi
 fi
 chmod 600 "$DATA/panel.db"
+if [ -n "${ISILE_NODE_URL:-}" ]; then
+STEP="joining the master panel"
+ui_msg "Joining the master panel..."
+NJ="$("$APP/venv/bin/python" "$APP/panel/app.py" node-join 2>&1)" || die "$NJ"
+fi
 if [ "$MODE" = install ] && [ "$SELFSIGNED" = yes ]; then
 STEP="creating the self-signed certificate"
 install -d -m700 /etc/vpnpanel/selfsigned
@@ -759,7 +778,7 @@ step 8
 L ufw allow "$SSH_PORT/tcp"
 L ufw allow 80/tcp
 if [ -n "$DOMAIN" ]; then L ufw allow 443/tcp; fi
-if [ "$PANEL_ACTIVE" = 1 ]; then
+if [ "$PANEL_ACTIVE" = 1 ] || [ "$NODE" = 1 ]; then
 ufw delete allow "$PANEL_PORT/tcp" >>"$LOG" 2>&1 || true
 else
 L ufw allow "$PANEL_PORT/tcp"

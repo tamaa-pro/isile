@@ -8,6 +8,8 @@ interface inside Telegram. Rules:
   * Two roles: the owner (every permission) and sub-admins whose permissions the owner picks one by one in the panel.
     A sub-admin never sees, and cannot trigger by a crafted button, anything outside the permissions granted to him;
     the permissions are read from the database at every update, so a change in the panel applies at once.
+  * A sub-admin can also be limited: the longest validity and the biggest quota he can enter, how many accounts he may create
+    (per 7 days, per 30 days or in total, deleted ones still count) and whether he only manages the accounts he created himself.
   * An optional password (hash only) can be required even from listed admins; a login lasts the chosen time.
   * The bot never reads the Telegram token back to the web UI and never does the sensitive things (reset, uninstall,
     security settings): those need the panel.
@@ -46,6 +48,7 @@ TL=threading.local()   # the admin of the update being handled (the polling thre
 # logs) are off by default. A permission with a dependency is dropped when its parent is missing (see DEPS).
 PERMS=[("stats","📊",[("stats.view",1)]),
  ("acc","👥",[("acc.view",1),("acc.create",1),("acc.toggle",1),("acc.renew",1),("acc.quota",1),("acc.reset",1),("acc.monthly",1),("acc.regen",1),("acc.info",1),("acc.note",1),("acc.delete",1)]),
+ ("node","🌍",[("node.view",0)]),
  ("proto","🧩",[("proto.view",0),("proto.toggle",0)]),
  ("api","🔌",[("api.view",0),("api.switch",0),("api.create",0),("api.edit",0),("api.security",0),("api.delete",0)]),
  ("set","⚙️",[("set.view",0),("set.cap",0),("set.conn",0),("set.public",0),("set.banner",0)]),
@@ -56,12 +59,15 @@ DEF=[k for g in PERMS for k,d in g[2] if d]
 DEPS={k:g[2][0][0] for g in PERMS if g[0]!="stats" and g[0]!="logs" for k,_ in g[2][1:]}
 DEPS.pop("acc.create",None)
 PL={"stats.view":"عرض إحصائيات الخادم","acc.view":"عرض الحسابات ومراقبتها (القوائم والبحث والمتصلون)","acc.create":"إنشاء حسابات","acc.toggle":"تفعيل الحسابات وتعطيلها","acc.renew":"تجديد الحسابات وتمديدها","acc.quota":"تعديل الحصة وحد المتصلين","acc.reset":"تصفير الاستهلاك","acc.monthly":"التصفير الشهري التلقائي","acc.regen":"توليد كلمة مرور أو UUID جديد","acc.info":"عرض بيانات الاتصال","acc.note":"تعديل الملاحظات","acc.delete":"حذف الحسابات",
- "proto.view":"عرض البروتوكولات والتركيبات","proto.toggle":"تفعيل التركيبات وتعطيلها",
+ "node.view":"عرض الخوادم واختيار الخادم عند إنشاء الحساب","proto.view":"عرض البروتوكولات والتركيبات","proto.toggle":"تفعيل التركيبات وتعطيلها",
  "api.view":"عرض روابط API والاشتراك","api.switch":"تشغيل API والاشتراك وإيقافهما","api.create":"إضافة روابط API","api.edit":"تعديل الرابط (الاسم والحالة والبنية)","api.security":"تشفير الرابط وكلمة مروره وتجديده","api.delete":"حذف روابط API",
  "set.view":"عرض إعدادات اللوحة","set.cap":"السقف الشهري وأساسه","set.conn":"طريقة عدّ المتصلين","set.public":"الصفحة العامة للحساب","set.banner":"رسالة ترحيب SSH",
  "sys.view":"عرض قسم النظام والإصدارات","sys.restart":"إعادة تشغيل اللوحة","sys.update":"تحديث اللوحة","logs.view":"عرض السجلات"}
-PG={"stats":"📊 الإحصائيات","acc":"👥 الحسابات","proto":"🧩 البروتوكولات","api":"🔌 API والاشتراك","set":"⚙️ إعدادات اللوحة","sys":"🛠 النظام","logs":"📜 السجلات"}
+PG={"stats":"📊 الإحصائيات","acc":"👥 الحسابات","node":"🌍 الخوادم","proto":"🧩 البروتوكولات","api":"🔌 API والاشتراك","set":"⚙️ إعدادات اللوحة","sys":"🛠 النظام","logs":"📜 السجلات"}
 LGN={"install":"التثبيت والتحديث","audit":"سجل التدقيق (إجراءات المشرفين)","panel":"اللوحة","xray":"Xray","ssh":"SSH","bridge":"جسر SSH WebSocket","mux":"منسّق SSH SSL","stunnel":"stunnel","nginx":"nginx (الخدمة)","nginx_err":"nginx (الأخطاء)","nginx_acc":"nginx (الوصول)","udpcustom":"UDP Custom","vaydns":"VayDNS","slowdns":"SlowDNS"}
+PERIOD={"week":7*86400,"month":30*86400}
+PER_T={"week":"أسبوعياً (آخر 7 أيام)","month":"شهرياً (آخر 30 يوماً)","total":"في المجموع"}
+LIM0={"max_days":0,"max_gb":0.0,"cap_n":0,"cap_per":"month","own":False}
 ST={"running":False,"error":"","ok":0}
 AUTH=None
 AUTH_L=threading.Lock()
@@ -264,6 +270,80 @@ def acl_of(un):
     if e["r"]=="owner":
         return "owner",list(ALL)
     return "sub",norm(e.get("p") or [])
+def norm_lim(x):
+    """Limits of a sub-admin, always valid (0 = no limit)."""
+    x=x if isinstance(x,dict) else {}
+    def num(k,mx,conv):
+        try:
+            v=conv(x.get(k) or 0)
+        except (TypeError,ValueError):
+            v=0
+        return min(max(v,0),mx)
+    return {"max_days":num("max_days",3650,int),"max_gb":round(num("max_gb",100000,float),2),"cap_n":num("cap_n",100000,int),
+            "cap_per":x.get("cap_per") if x.get("cap_per") in ("week","month","total") else "month","own":bool(x.get("own"))}
+def lim_of(un):
+    e=acl_all().get(un)
+    if not isinstance(e,dict) or e.get("r")!="sub":
+        return dict(LIM0)
+    return norm_lim(e.get("lim"))
+def lim():
+    c=getattr(TL,"ctx",None)
+    return c["lim"] if c and c["role"]!="owner" else {}
+def created_n(un,per):
+    c=A.db()
+    try:
+        if per=="total":
+            return c.execute("SELECT COUNT(*) n FROM tg_created WHERE who=?",(un,)).fetchone()["n"]
+        return c.execute("SELECT COUNT(*) n FROM tg_created WHERE who=? AND ts>?",(un,int(time.time())-PERIOD[per])).fetchone()["n"]
+    finally:
+        c.close()
+def used_all(un):
+    return {k:created_n(un,k) for k in ("week","month","total")}
+def fwait(sec):
+    sec=max(60,int(sec))
+    d,h,m=sec//86400,sec%86400//3600,sec%3600//60
+    return ("%d يوم "%d if d else "")+("%d س "%h if h else "")+("%d د"%m if not d else "")
+def cap_check(ctx):
+    """'' when the admin may create another account, else the reason (deleted accounts still count)."""
+    l=ctx["lim"] if ctx["role"]!="owner" else {}
+    n=l.get("cap_n",0)
+    if not n:
+        return ""
+    per=l.get("cap_per","month")
+    if created_n(ctx["un"],per)<n:
+        return ""
+    msg="⛔ بلغت حدّ إنشاء الحسابات: %d حساباً %s."%(n,PER_T[per])
+    if per!="total":
+        c=A.db()
+        try:
+            r=c.execute("SELECT MIN(ts) t FROM tg_created WHERE who=? AND ts>?",(ctx["un"],int(time.time())-PERIOD[per])).fetchone()
+        finally:
+            c.close()
+        if r and r["t"]:
+            msg+=" يتاح لك الإنشاء مجدداً بعد %s."%fwait(r["t"]+PERIOD[per]-time.time())
+    return msg
+def chk_days(d):
+    mx=lim().get("max_days",0)
+    if mx and (d<=0 or d>mx):
+        return "مدة الحساب لا تتجاوز %d يوماً، ولا يُسمح بحساب بلا انتهاء."%mx
+    return ""
+def chk_gb(g):
+    mx=lim().get("max_gb",0)
+    if mx and (g<=0 or g>mx):
+        return "الحصة لا تتجاوز %s GB، ولا يُسمح بحساب بلا حد."%fnum(mx)
+    return ""
+def lim_lines(ctx):
+    l=ctx["lim"] if ctx["role"]!="owner" else {}
+    L=[]
+    if l.get("max_days"):
+        L.append("⏳ أعلى مدة للحساب: %d يوماً"%l["max_days"])
+    if l.get("max_gb"):
+        L.append("📦 أعلى حصة للحساب: %s GB"%fnum(l["max_gb"]))
+    if l.get("cap_n"):
+        L.append("🧮 حد الإنشاء: %d حساباً %s · استخدمت %d"%(l["cap_n"],PER_T[l["cap_per"]],created_n(ctx["un"],l["cap_per"])))
+    if l.get("own"):
+        L.append("👤 تدير الحسابات التي أنشأتها أنت فقط")
+    return L
 def can(p):
     c=getattr(TL,"ctx",None)
     return bool(c) and (c["role"]=="owner" or p in c["perms"])
@@ -285,7 +365,7 @@ def who(tok,frm,chat):
         p[un]=uid
         A.put("tg_pins",json.dumps(p))
     role,perms=acl_of(un)
-    return {"tok":tok,"chat":int(chat["id"]),"uid":uid,"un":un,"name":str(frm.get("first_name") or un),"role":role,"perms":set(perms),"mid":None,"toast":"","alert":False}
+    return {"lim":lim_of(un) if role=="sub" else dict(LIM0),"tok":tok,"chat":int(chat["id"]),"uid":uid,"un":un,"name":str(frm.get("first_name") or un),"role":role,"perms":set(perms),"mid":None,"toast":"","alert":False}
 def aud(ctx,ev,detail=""):
     A.audit("tg-"+ev,"@%s(%s) %s"%(ctx["un"],ctx["role"],detail))
 def role_t(ctx):
@@ -304,12 +384,21 @@ def acc_rows():
             st=A.calc(r,now)
             cn=A.CONN.get(r["name"],{})
             live=A.is_live(r["name"],r["proto"],st,cn.get("sess",0))
-            o={k:r[k] for k in ("name","proto","transport","tls","expires","quota","up","down","note","created","conn_limit","manual","monthly")}
+            o={k:r[k] for k in ("name","proto","transport","tls","expires","quota","up","down","note","created","conn_limit","manual","monthly","node","creator")}
             o.update(status=st,live=live,conn=cn.get("n",0))
             out.append(o)
     finally:
         c.close()
+    me=getattr(TL,"ctx",None)
+    if me and me["role"]!="owner" and me["lim"].get("own"):   # "my accounts only": nothing else is visible or reachable
+        out=[r for r in out if r["creator"]==me["un"]]
     return out
+def acc_exists(name):
+    c=A.db()
+    try:
+        return bool(c.execute("SELECT 1 FROM accounts WHERE name=?",(name,)).fetchone())
+    finally:
+        c.close()
 def get_acc(name):
     if not A.NAME_RE.fullmatch(str(name or "")):
         return None
@@ -342,6 +431,8 @@ def home():
         sec.append(("📊 إحصائيات الخادم","s"))
     if can_any("acc.view","acc.create"):
         sec.append(("👥 الحسابات","a"))
+    if can("node.view") and A.nodes.all_nodes():
+        sec.append(("🌍 الخوادم","nd"))
     if can("api.view"):
         sec.append(("🔌 API والاشتراك","k"))
     if can("proto.view"):
@@ -363,6 +454,8 @@ def welcome(ctx):
         t.append("✅ كل الصلاحيات مفعّلة (%d من %d)"%(n,len(ALL)))
     else:
         t+=["✅ الصلاحيات المفعّلة لك: <b>%d</b> من %d"%(n,len(ALL)),"ℹ️ يحدد مالك اللوحة صلاحياتك، وأي تغيير يسري فوراً."]
+        if lim_lines(ctx):
+            t.append("🔒 لديك قيود إضافية (مدة وحصة وسقف إنشاء)، تجدها في «صلاحياتي».")
     t+=["","اضغط «صلاحياتي» لتفاصيل ما يحق لك، أو افتح لوحة الإدارة."]
     return "\n".join(t),kb([("🛡 صلاحياتي","me")],[("📋 فتح لوحة الإدارة","h")],[("🔒 قفل البوت","o")] if pw_on() else None)
 def me_screen(ctx):
@@ -371,6 +464,9 @@ def me_screen(ctx):
     if ctx["role"]=="owner":
         L.append("\n👑 المالك يملك كل الأقسام والإجراءات.")
     else:
+        ll=lim_lines(ctx)
+        L.append("\n<b>🔒 القيود</b>")
+        L+=ll if ll else ["بلا قيود إضافية."]
         for g,ico,items in PERMS:
             L.append("\n<b>%s</b>"%PG[g])
             for k,_ in items:
@@ -427,13 +523,22 @@ def acc_menu():
     t="👥 <b>الحسابات</b>\n\nالإجمالي: <b>%d</b> · 🟢 المتصلون الآن: <b>%d</b>\n🟢 نشط %d · ⏸ معطّل %d · ⌛ منتهي %d · ⛔ تجاوز %d"%(len(rows),on,cnt["active"],cnt["disabled"],cnt["expired"],cnt["limit"])
     return t,kb([("➕ إنشاء حساب","n:start"),("🔎 بحث","l:s:0")] if can("acc.create") else [("🔎 بحث","l:s:0")],[("📋 الكل","l:all:0"),("🟢 المتصلون","l:on:0")],
                 [("SSH","l:ssh:0"),("VLESS","l:vless:0"),("VMess","l:vmess:0"),("Trojan","l:trojan:0")],
-                [("📈 الأعلى استهلاكاً","l:top:0"),("⚠️ تحتاج انتباه","l:warn:0")],[("🚫 غير النشطة","l:bad:0")],[("🏠 الرئيسية","h")])
+                [("📈 الأعلى استهلاكاً","l:top:0"),("⚠️ تحتاج انتباه","l:warn:0")],[("🚫 غير النشطة","l:bad:0")],
+                *srv_filter_rows(),[("🏠 الرئيسية","h")])
+def srv_filter_rows():
+    ns=A.nodes.all_nodes()
+    if not ns or not can("node.view"):
+        return []
+    b=[(A.nodes.label(""),"l:@:0")]+[(A.nodes.label(n["id"]),"l:@%s:0"%n["id"]) for n in ns][:7]
+    return [b[i:i+2] for i in range(0,len(b),2)]
 def acc_list(ctx,flt,page):
     rows=acc_rows()
     now=time.time()
     q=SRCH.get(ctx["uid"],"").lower() if flt=="q" else ""
     def keep(r):
         used=r["up"]+r["down"]
+        if flt.startswith("@"):
+            return r["node"]==flt[1:]
         if flt in PN:
             return r["proto"]==flt
         if flt=="on":
@@ -450,7 +555,7 @@ def acc_list(ctx,flt,page):
         sel.sort(key=lambda r:-(r["up"]+r["down"]))
         sel=sel[:40]
     titles={"all":"كل الحسابات","on":"المتصلون الآن","bad":"الحسابات غير النشطة","warn":"تحتاج انتباه (تنتهي خلال 3 أيام أو استهلكت 90%)","top":"الأعلى استهلاكاً","q":"نتائج البحث: "+esc(q)}
-    title=titles.get(flt) or PN.get(flt,flt)
+    title=titles.get(flt) or (("🌍 "+esc(A.nodes.label(flt[1:]))) if flt.startswith("@") else PN.get(flt,flt))
     pages=max(1,(len(sel)+PAGE-1)//PAGE)
     page=min(max(page,0),pages-1)
     chunk=sel[page*PAGE:(page+1)*PAGE]
@@ -484,6 +589,10 @@ def acc_detail(name):
     if r["proto"]=="ssh":
         L.append("👥 حد المتصلين: "+(str(r["conn_limit"]) if r["conn_limit"] else "بلا حد"))
     L.append("🔁 التصفير الشهري: "+("مفعّل" if r["monthly"] else "معطّل"))
+    if r["node"] or A.nodes.all_nodes():
+        L.append("🌍 الخادم: "+esc(A.nodes.label(r["node"])))
+    if r["creator"] and TL.ctx["role"]=="owner":
+        L.append("👤 أنشأه: @"+esc(r["creator"]))
     L.append("🗓 أُنشئ: "+fdate(r["created"]))
     if r["note"]:
         L.append("📝 "+esc(r["note"]))
@@ -540,9 +649,14 @@ def acc_action(ctx,name,act,arg):
     if act=="rn":
         if not arg:
             cur=("الانتهاء الحالي: %s"%fdate(r["expires"])) if r["expires"] else "الحساب بلا انتهاء حالياً"
-            return "📅 <b>تجديد %s</b>\n%s\nيُضاف إلى تاريخ الانتهاء الحالي (أو من اليوم إن كان منتهياً):"%(esc(name),cur),kb(
-                [("+7 أيام","x:%s:rn:7"%name),("+30 يوماً","x:%s:rn:30"%name)],[("+90 يوماً","x:%s:rn:90"%name),("+365 يوماً","x:%s:rn:365"%name)],
-                [("♾ بلا انتهاء","x:%s:rn:0"%name),("✍️ عدد مخصص","x:%s:rn:c"%name)],[("◀️ رجوع",back)])
+            mx=lim().get("max_days",0)
+            vals=[d for d in (7,30,90,365) if not mx or d<=mx]
+            if mx and mx not in vals:
+                vals.append(mx)
+            b=[("+%d يوماً"%d,"x:%s:rn:%d"%(name,d)) for d in vals]
+            rows=[b[i:i+2] for i in range(0,len(b),2)]
+            rows.append(([("♾ بلا انتهاء","x:%s:rn:0"%name)] if not mx else [])+[("✍️ عدد مخصص","x:%s:rn:c"%name)])
+            return "📅 <b>تجديد %s</b>\n%s\nيُضاف إلى تاريخ الانتهاء الحالي (أو من اليوم إن كان منتهياً):"%(esc(name),cur)+(("\n🔒 أعلى مدة تضيفها: %d يوماً"%mx) if mx else ""),kb(*rows,[("◀️ رجوع",back)])
         if arg[0]=="c":
             return ask_text(ctx,"x_rn",name,back)
         return renew(ctx,name,r,int(arg[0]),edit_acc)
@@ -583,6 +697,11 @@ def acc_action(ctx,name,act,arg):
         return None
     return acc_detail(name)
 def renew(ctx,name,r,days,edit_acc):
+    e=chk_days(days)
+    if e:
+        ctx["toast"]=e
+        ctx["alert"]=True
+        return acc_detail(name)
     if days==0:
         return edit_acc({"expires":0},"أصبح بلا انتهاء")
     now=int(time.time())
@@ -613,31 +732,53 @@ def info_send(ctx,name):
         send(ctx["tok"],ctx["chat"],p,kb([("🗑 حذف هذه الرسالة","e")]))
     aud(ctx,"account-info",name)
 # ---------------- create account wizard ----------------
-def tls_for(proto,tr):
+def tls_for(proto,tr,nid=""):
+    t_on=A.nodes.tls_on(nid) if nid else A.tls_on()
+    denied=(lambda ks:A.nodes.keys_denied(nid,ks)) if nid else A.keys_denied
     if proto=="ssh":
         if tr in ("udp","direct","dns","slowdns"):
             c=["plain"]
         elif tr=="ssl":
-            c=["tls"] if A.tls_on() else []
+            c=["tls"] if t_on else []
         else:
-            c=["both","tls","plain"] if A.tls_on() else ["plain"]
+            c=["both","tls","plain"] if t_on else ["plain"]
     else:
-        c=["tls","plain"] if A.tls_on() else ["plain"]
+        c=["tls","plain"] if t_on else ["plain"]
     for m in c:
-        if not A.keys_denied(A.acct_keys(proto,tr,m)):
+        if not denied(A.acct_keys(proto,tr,m)):
             return m
     return None
+def wiz_node_screen():
+    ns=[n for n in A.nodes.all_nodes() if n["enabled"] and A.nodes.usable(n["id"])]
+    rows=[[(A.nodes.label(""),"n:v:-")]]+[[(A.nodes.label(n["id"])+("" if A.nodes.online(n) else " (غير متصل)"),"n:v:"+n["id"])] for n in ns]
+    return "➕ <b>إنشاء حساب</b>\n\n🌍 اختر الخادم الذي يُنشأ عليه الحساب:",kb(*rows,[("❌ إلغاء","a")])
 def wiz_summary(w):
-    return "➕ <b>إنشاء حساب</b>\n\n🔌 النوع: %s\n👤 الاسم: <code>%s</code>\n⏳ المدة: %s\n📦 الحصة: %s%s"%(
+    return ("➕ <b>إنشاء حساب</b>\n\n"+(("🌍 الخادم: %s\n"%esc(A.nodes.label(w["node"]))) if w.get("node") or A.nodes.all_nodes() else "")+"🔌 النوع: %s\n👤 الاسم: <code>%s</code>\n⏳ المدة: %s\n📦 الحصة: %s%s"%(
         esc(PN[w["proto"]]+" · "+TN.get(w["transport"],"")),esc(w["name"]),("%d يوم"%w["days"]) if w["days"] else "بلا انتهاء",
         ("%s GB"%fnum(w["quota"])) if w["quota"] else "بلا حد",
-        ("\n👥 حد المتصلين: %s"%(w["limit"] or "بلا حد")) if w["proto"]=="ssh" else "")+"\n🔁 التصفير الشهري: "+("مفعّل" if w.get("monthly") else "معطّل")
+        ("\n👥 حد المتصلين: %s"%(w["limit"] or "بلا حد")) if w["proto"]=="ssh" else "")+"\n🔁 التصفير الشهري: "+("مفعّل" if w.get("monthly") else "معطّل"))
 def wiz_name_screen():
     return "➕ <b>إنشاء حساب</b>\n\nاختر اسم الحساب:",kb([("🎲 اسم عشوائي","n:rn"),("✍️ كتابة اسم","n:nm")],[("❌ إلغاء","a")])
 def wiz_days_screen():
-    return "⏳ <b>مدة الحساب</b>",kb([("7 أيام","n:d:7"),("30 يوماً","n:d:30"),("90 يوماً","n:d:90")],[("365 يوماً","n:d:365"),("♾ بلا انتهاء","n:d:0")],[("✍️ عدد أيام مخصص","n:dc")],[("❌ إلغاء","a")])
+    mx=lim().get("max_days",0)
+    vals=[d for d in (7,30,90,365) if not mx or d<=mx]
+    if mx and mx not in vals:
+        vals.append(mx)
+    b=[("%d يوماً"%d,"n:d:%d"%d) for d in vals]
+    rows=[b[i:i+3] for i in range(0,len(b),3)]
+    if not mx:
+        rows.append([("♾ بلا انتهاء","n:d:0")])
+    return "⏳ <b>مدة الحساب</b>"+(("\n🔒 أعلى مدة مسموحة لك: %d يوماً"%mx) if mx else ""),kb(*rows,[("✍️ عدد أيام مخصص","n:dc")],[("❌ إلغاء","a")])
 def wiz_quota_screen():
-    return "📦 <b>حصة الترافيك</b>",kb([("♾ بلا حد","n:q:0"),("5 GB","n:q:5"),("10 GB","n:q:10")],[("50 GB","n:q:50"),("100 GB","n:q:100")],[("✍️ حصة مخصصة","n:qc")],[("❌ إلغاء","a")])
+    mx=lim().get("max_gb",0)
+    vals=[g for g in (5,10,50,100) if not mx or g<=mx]
+    if mx and mx not in vals:
+        vals.append(mx)
+    b=[("%s GB"%fnum(g),"n:q:%s"%fnum(g)) for g in vals]
+    rows=[b[i:i+3] for i in range(0,len(b),3)]
+    if not mx:
+        rows.insert(0,[("♾ بلا حد","n:q:0")])
+    return "📦 <b>حصة الترافيك</b>"+(("\n🔒 أعلى حصة مسموحة لك: %s GB"%fnum(mx)) if mx else ""),kb(*rows,[("✍️ حصة مخصصة","n:qc")],[("❌ إلغاء","a")])
 def wiz_monthly_screen():
     return "🔁 <b>تصفير الاستهلاك شهرياً؟</b>\nعند بداية كل شهر جديد يعود استهلاك الحساب إلى الصفر تلقائياً.",kb([("✅ نعم","n:m:1"),("🚫 لا","n:m:0")],[("❌ إلغاء","a")])
 def wiz_limit_screen():
@@ -646,11 +787,15 @@ def wiz_confirm_screen(w):
     return wiz_summary(w),kb([("✅ إنشاء الحساب","n:ok")],[("❌ إلغاء","a")])
 def wiz_next(w):
     """The screen of the first missing step."""
+    if "node" not in w:
+        if can("node.view") and any(n["enabled"] and A.nodes.usable(n["id"]) for n in A.nodes.all_nodes()):
+            return wiz_node_screen()
+        w["node"]=""
     if "proto" not in w:
         return "➕ <b>إنشاء حساب</b>\n\nاختر نوع الحساب:",kb([("SSH","n:p:ssh"),("VLESS","n:p:vless")],[("VMess","n:p:vmess"),("Trojan","n:p:trojan")],[("❌ إلغاء","a")])
     if "transport" not in w:
         trs=("ws","ssl","direct","udp","dns","slowdns") if w["proto"]=="ssh" else ("ws","grpc","xhttp","dns")
-        ok=[t for t in trs if tls_for(w["proto"],t)]
+        ok=[t for t in trs if tls_for(w["proto"],t,w.get("node",""))]
         if not ok:
             return "⚠️ لا توجد تركيبة مفعّلة لهذا النوع. فعّلها من قسم 🧩 البروتوكولات.",kb([("◀️ رجوع","n:start")],[("❌ إلغاء","a")])
         rows=[ok[i:i+2] for i in range(0,len(ok),2)]
@@ -672,16 +817,31 @@ def wiz(ctx,p):
     uid=ctx["uid"]
     st=p[0] if p else "start"
     if st=="start":
+        e=cap_check(ctx)
+        if e:
+            ctx["toast"]=e
+            ctx["alert"]=True
+            return acc_menu()
         WIZ[uid]={}
     w=WIZ.get(uid)
     if w is None:
         return acc_menu()
     try:
-        if st=="p":
+        if st=="v":
+            nid="" if p[1]=="-" else p[1]
+            if nid and not (A.nodes.usable(nid) and A.nodes.row_of(nid)["enabled"]):
+                ctx["toast"]="هذا الخادم غير متاح"
+                ctx["alert"]=True
+            else:
+                w.clear()
+                w["node"]=nid
+        elif st=="p":
+            nid=w.get("node","")
             w.clear()
+            w["node"]=nid
             w["proto"]=p[1] if p[1] in PN else "ssh"
         elif st=="t":
-            m=tls_for(w["proto"],p[1])
+            m=tls_for(w["proto"],p[1],w.get("node",""))
             if not m:
                 ctx["toast"]="هذه التركيبة غير متاحة"
                 ctx["alert"]=True
@@ -691,17 +851,27 @@ def wiz(ctx,p):
         elif st=="rn":
             for _ in range(20):
                 n="u"+"".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(7))
-                if not get_acc(n):
+                if not acc_exists(n):
                     w["name"]=n
                     break
         elif st=="nm":
             return ask_text(ctx,"w_name",None,"n:x")
         elif st=="d":
-            w["days"]=int(p[1])
+            e=chk_days(int(p[1]))
+            if e:
+                ctx["toast"]=e
+                ctx["alert"]=True
+            else:
+                w["days"]=int(p[1])
         elif st=="dc":
             return ask_text(ctx,"w_days",None,"n:x")
         elif st=="q":
-            w["quota"]=float(p[1])
+            e=chk_gb(float(p[1]))
+            if e:
+                ctx["toast"]=e
+                ctx["alert"]=True
+            else:
+                w["quota"]=float(p[1])
         elif st=="qc":
             return ask_text(ctx,"w_quota",None,"n:x")
         elif st=="m":
@@ -719,7 +889,13 @@ def wiz_create(ctx,w):
     uid=ctx["uid"]
     if not all(k in w for k in ("proto","transport","name","days","quota")):
         return wiz_next(w)
-    body={"proto":w["proto"],"name":w["name"],"days":w["days"],"quota_gb":w["quota"],"conn_limit":w.get("limit",0),"transport":w["transport"],"tls":w["tls"],"monthly":w.get("monthly",0),"note":""}
+    e=cap_check(ctx) or chk_days(w["days"]) or chk_gb(w["quota"])
+    if e:
+        WIZ.pop(uid,None)
+        ctx["toast"]=e
+        ctx["alert"]=True
+        return acc_menu()
+    body={"proto":w["proto"],"name":w["name"],"days":w["days"],"quota_gb":w["quota"],"conn_limit":w.get("limit",0),"transport":w["transport"],"tls":w["tls"],"monthly":w.get("monthly",0),"node":w.get("node",""),"note":"","_creator":ctx["un"]}
     s,j=icall(A.create,body)
     if s>=400:
         ctx["toast"]=etext(j)[2:]
@@ -728,6 +904,12 @@ def wiz_create(ctx,w):
             w.pop("name",None)
         return wiz_next(w)
     WIZ.pop(uid,None)
+    c=A.db()
+    try:
+        c.execute("INSERT INTO tg_created(who,name,ts) VALUES(?,?,?)",(ctx["un"],w["name"],int(time.time())))
+        c.commit()
+    finally:
+        c.close()
     aud(ctx,"account-create","%s %s"%(w["name"],w["proto"]))
     ctx["toast"]="✅ تم إنشاء الحساب"
     if can("acc.view"):
@@ -739,7 +921,7 @@ def wiz_text(ctx,k,text):
         n=text.strip().lower()
         if not A.NAME_RE.fullmatch(n):
             return ask_text(ctx,k,None,"n:x","الاسم غير صالح")
-        if n in A.RESERVED or get_acc(n):
+        if n in A.RESERVED or acc_exists(n):
             return ask_text(ctx,k,None,"n:x","الاسم مستخدم")
         w["name"]=n
     else:
@@ -750,10 +932,14 @@ def wiz_text(ctx,k,text):
         if k=="w_days":
             if not 0<=v<=3650:
                 return ask_text(ctx,k,None,"n:x","من 0 إلى 3650")
+            if chk_days(int(v)):
+                return ask_text(ctx,k,None,"n:x",chk_days(int(v)))
             w["days"]=int(v)
         elif k=="w_quota":
             if not 0<=v<=100000:
                 return ask_text(ctx,k,None,"n:x","من 0 إلى 100000")
+            if chk_gb(v):
+                return ask_text(ctx,k,None,"n:x",chk_gb(v))
             w["quota"]=v
         else:
             if not 0<=v<=A.CONN_MAX:
@@ -1131,6 +1317,33 @@ def sys_route(ctx,p):
         set_notice(ctx,"update")
         return "⏳ <b>جارٍ التحديث…</b>\nقد يستغرق دقيقة أو أكثر، وسأخبرك عند الانتهاء.",None
     return sys_screen()
+# ---------------- servers ----------------
+def nodes_screen(nid=""):
+    ns=A.nodes.all_nodes()
+    if nid:
+        r=A.nodes.row_of(nid)
+        if r:
+            return node_detail(r)
+    L=["🌍 <b>الخوادم</b>","","%s · الرئيسي"%esc(A.nodes.label(""))]
+    rows=[]
+    for n in ns:
+        st="⏳" if not n["sec_hash"] else "🟢" if A.nodes.online(n) else "🔴"
+        k=sum(1 for r in acc_rows() if r["node"]==n["id"])
+        L.append("%s %s · %d حساب"%(st,esc(A.nodes.label(n["id"])),k))
+        rows.append([("%s %s"%(st,A.nodes.label(n["id"])),"nd:"+n["id"])])
+    if not ns:
+        L.append("\nلا توجد خوادم إضافية. تُضاف من اللوحة ← الخوادم.")
+    return "\n".join(L),kb(*rows,[("🔄 تحديث","nd"),("🏠 الرئيسية","h")])
+def node_detail(r):
+    rep=A.nodes.report_of(r)
+    st=rep.get("stats") or {}
+    state="⏳ بانتظار الربط" if not r["sec_hash"] else "🟢 متصل" if A.nodes.online(r) else "🔴 غير متصل (آخر اتصال %s)"%(fdate(r["last"]) if r["last"] else "—")
+    L=["🌍 <b>%s</b>  <code>%s</code>"%(esc(A.nodes.label(r["id"])),fclock()),"",state,"🏷 الاسم: %s"%esc(r["name"]),"📡 العنوان: <code>%s</code>"%esc((rep.get("profile") or {}).get("host") or r["ip"] or "—"),"🧩 الإصدار: <code>%s</code>"%esc(r["ver"] or "—")]
+    if st:
+        mp=100*st["mem_used"]/st["mem_total"] if st.get("mem_total") else 0
+        dp=100*st["disk_used"]/st["disk_total"] if st.get("disk_total") else 0
+        L+=["","🖥 المعالج: <b>%s%%</b>\n%s"%(st["cpu"],bar(st["cpu"])),"🧠 الذاكرة: <b>%s</b> / %s (%d%%)\n%s"%(fb(st["mem_used"]),fb(st["mem_total"]),mp,bar(mp)),"💽 القرص: <b>%s</b> / %s (%d%%)\n%s"%(fb(st["disk_used"]),fb(st["disk_total"]),dp,bar(dp)),"⏱ مدة التشغيل: %s"%fdur(st["uptime"]),"📅 استهلاك الشهر: <b>%s</b>"%fb(st.get("month_used",0))]
+    return "\n".join(L),kb([("🔄 تحديث","nd:"+r["id"])],[("👥 حسابات هذا الخادم","l:@%s:0"%r["id"])] if can("acc.view") else None,[("◀️ الخوادم","nd"),("🏠 الرئيسية","h")])
 # ---------------- logs ----------------
 def logs_screen():
     ids=[x["id"] for x in A.log_sources()]
@@ -1184,6 +1397,8 @@ def need_of(p):
         return {"rs":"sys.restart","up":"sys.update"}.get(sub,"sys.view")
     if k=="lg":
         return "logs.view"
+    if k=="nd":
+        return "node.view"
     return None
 TEXT_NEED={"search":"acc.view","w_name":"acc.create","w_days":"acc.create","w_quota":"acc.create","w_limit":"acc.create","x_rn":"acc.renew","x_q":"acc.quota","x_cl":"acc.quota","x_nt":"acc.note","g_cap":"set.cap","k_name":"api.edit","k_ek":"api.security","k_pw":"api.security"}
 def route_cb(ctx,d):
@@ -1205,6 +1420,8 @@ def route_cb(ctx,d):
         return welcome(ctx)
     if k=="lg":
         return log_view(p[1]) if len(p)>1 else logs_screen()
+    if k=="nd":
+        return nodes_screen(p[1] if len(p)>1 else "")
     if k=="s":
         return stats_screen()
     if k=="a":
@@ -1245,6 +1462,10 @@ def text_in(ctx,cv,text):
     if need and not can(need):
         deny(ctx,need)
         return home()
+    if k.startswith("x_") and not get_acc(a):
+        ctx["toast"]="الحساب غير موجود"
+        ctx["alert"]=True
+        return home()
     if k=="search":
         SRCH[uid]=text[:40]
         return acc_list(ctx,"q",0)
@@ -1273,6 +1494,8 @@ def text_in(ctx,cv,text):
         if k=="g_cap":
             set_apply(ctx,{"cap_gb":v},"تم")
             return set_screen()
+        if k=="x_q" and chk_gb(v):
+            return ask_text(ctx,k,a,cv["back"],chk_gb(v))
         s,j=icall(A.edit,{"quota_gb" if k=="x_q" else "conn_limit":v},a,method="PATCH")
         if s>=400:
             return ask_text(ctx,k,a,cv["back"],etext(j)[2:])
@@ -1418,7 +1641,7 @@ def view():
         bot={}
     linked=bool(TOKEN_RE.fullmatch(A.get("tg_token","")))
     return {"on":A.get("tg_on","0")=="1" and linked,"linked":linked,"bot":bot if linked else {},"admins":admins(),"pw_on":A.get("tg_pw_on","0")=="1","pw_set":bool(A.get("tg_pw_hash","")),"pw_ttl":pw_ttl(),"ttls":list(TTLS),"running":bool(ST["running"]),"error":ST["error"],
-        "acl":{u:dict(zip(("role","perms"),acl_of(u))) for u in admins()},
+        "acl":{u:dict(zip(("role","perms"),acl_of(u)),limits=lim_of(u),used=used_all(u)) for u in admins()},
         "perms":[{"g":g,"items":[{"k":k,"d":d} for k,d in items]} for g,_,items in PERMS],"deps":DEPS,"defaults":DEF}
 def web_get():
     return jsonify(view())
@@ -1453,9 +1676,9 @@ def acl_merge(final,old,change):
     for u in final:
         e=cur.get(u)
         if isinstance(e,dict) and e.get("r") in ("owner","sub"):
-            out[u]={"r":e["r"],"p":norm(e.get("p") or [])}
+            out[u]={"r":e["r"],"p":norm(e.get("p") or []),"lim":norm_lim(e.get("lim"))}
         elif u in old:
-            out[u]={"r":"owner","p":list(ALL)}
+            out[u]={"r":"owner","p":list(ALL),"lim":dict(LIM0)}
     if change is not None:
         if not isinstance(change,dict):
             return None
@@ -1466,10 +1689,11 @@ def acl_merge(final,old,change):
             perms=e.get("perms")
             if perms is not None and not isinstance(perms,list):
                 return None
-            out[u]={"r":e["role"],"p":norm(perms if perms is not None else DEF)}
+            lm=norm_lim(e["limits"]) if "limits" in e else (out[u]["lim"] if u in out else dict(LIM0))
+            out[u]={"r":e["role"],"p":norm(perms if perms is not None else DEF),"lim":lm}
     for u in final:
         if u not in out:
-            out[u]={"r":"owner","p":list(ALL)} if not any(v["r"]=="owner" for v in out.values()) else {"r":"sub","p":norm(DEF)}
+            out[u]={"r":"owner","p":list(ALL),"lim":dict(LIM0)} if not any(v["r"]=="owner" for v in out.values()) else {"r":"sub","p":norm(DEF),"lim":dict(LIM0)}
     return out
 def web_settings():
     d=request.get_json(silent=True) or {}
@@ -1538,6 +1762,13 @@ def setup(g):
     app=A.app
     def route(path,fn,methods):
         app.add_url_rule(path,"tgbot_"+fn.__name__,A.auth(fn),methods=methods)
+    c=A.db()
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS tg_created(id INTEGER PRIMARY KEY AUTOINCREMENT,who TEXT NOT NULL,name TEXT NOT NULL,ts INTEGER NOT NULL)")
+        c.execute("CREATE INDEX IF NOT EXISTS tg_created_who ON tg_created(who,ts)")
+        c.commit()
+    finally:
+        c.close()
     route("/api/tgbot",web_get,["GET"])
     route("/api/tgbot/link",web_link,["POST"])
     route("/api/tgbot/unlink",web_unlink,["POST"])

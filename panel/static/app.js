@@ -160,7 +160,7 @@ let ACC=[],S=null,PREV=null,PAGE='dashboard',BUSY=false;
 const H={cpu:[],ram:[],rx:[],tx:[]};
 const F={q:'',p:'',s:''};
 const push=(a,v)=>{a.push(v);if(a.length>60)a.shift()};
-async function loadAcc(){ACC=await api('GET','/api/accounts')}
+async function loadAcc(){ACC=await api('GET','/api/accounts');await loadNodes()}
 async function loadStats(){const s=await api('GET','/api/stats');if(PREV&&s.ts>PREV.ts){const d=s.ts-PREV.ts;push(H.rx,Math.max(0,(s.net_rx-PREV.net_rx)/d));push(H.tx,Math.max(0,(s.net_tx-PREV.net_tx)/d))}push(H.cpu,s.cpu);push(H.ram,s.mem_total?s.mem_used/s.mem_total*100:0);PREV=s;S=s}
 const TR={open:false,mode:'both',sel:null,el:null,days:null,upd:null};
 try{const m=localStorage.getItem('trmode');if(m==='down'||m==='up'||m==='both')TR.mode=m}catch(e){}
@@ -291,7 +291,7 @@ const used=a.up+a.down;
 const act=a.status==='active';
 const tlsTag=tagOf(a);
 return el('tr',{},
-el('td',{},el('b',{},sti(a),a.name),a.note?el('div',{class:'muted sm'},a.note):null),
+el('td',{},el('b',{},sti(a),a.name),NODES.length?el('div',{class:'muted sm'},ic('server'),nodeLabel(a.node||'')):null,a.creator?el('div',{class:'muted sm'},ic('user-shield'),'@'+a.creator):null,a.note?el('div',{class:'muted sm'},a.note):null),
 el('td',{},badge(pk(a)),el('div',{class:'muted sm'},tlsTag)),
 el('td',{},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),(a.proto==='ssh'||a.conn_mode==='hwid')?connPill(a):null),act&&a.active?el('div',{class:'muted sm ltr'},spd(a.sp_up,a.sp_down)):null),
 el('td',{class:'usage'},el('div',{class:'ltr'},'↑ '+bytes(a.up)+'  ↓ '+bytes(a.down)),el('div',{class:'muted sm ltr'},bytes(used)+' / '+(a.quota?bytes(a.quota):'∞')),a.quota?meter(used/a.quota*100,used/a.quota>.9?'bad':''):null),
@@ -392,8 +392,8 @@ modal(t('i_title',n),el('div',{},el('div',{class:'info-copy'},btn(t('i_copy_all'
 async function accDlg(a){
 if(!S){try{await loadStats()}catch(e){}}
 const ed=!!a;
-const tlsOn=!S||S.tls_on!==false;
-const forced=!tlsOn&&!ed;
+let tlsOn=!S||S.tls_on!==false;
+let forced=!tlsOn&&!ed;
 const st={kind:ed?(a.proto==='ssh'?'ssh':'v2'):'ssh',proto:ed?a.proto:'vless',transport:ed&&a.proto==='ssh'?(a.transport||'ws'):'ws',net:ed&&a.proto!=='ssh'&&(a.transport==='grpc'||a.transport==='xhttp'||a.transport==='dns')?a.transport:'ws',tls:forced?'plain':ed?a.tls:'both'};
 const name=el('input',{placeholder:'user1',maxlength:20,autocomplete:'off',dir:'ltr',value:ed?a.name:''});
 if(ed)name.disabled=true;
@@ -416,6 +416,11 @@ let CB=null;
 try{const r=await api('GET','/api/components');CB={};r.combos.forEach(x=>{CB[x.k]=x})}catch(e){}
 const subF=typeof subField==='function'?await subField(a):null;
 const av=k=>!CB||!!(CB[k]&&CB[k].avail);
+const CBL=CB;
+let node='';
+const usableNodes=ed?[]:NODES.filter(n=>n.enabled&&n.registered&&(n.combos||[]).length);
+const nodeCB=n=>{const m={};(n.combos||[]).forEach(x=>{m[x.k]={k:x.k,avail:!!(x.avail&&x.enabled)}});return m};
+const pickNode=id=>{node=id;if(id){const n=NODES.find(x=>x.id===id);CB=nodeCB(n);tlsOn=!!n.tls_on}else{CB=CBL;tlsOn=!S||S.tls_on!==false}forced=!tlsOn&&!ed;if(forced)st.tls='plain';else if(st.tls==='plain')st.tls='both';sync()};
 const V2P=['vless','vmess','trojan'];
 const baseOf=(kind,proto,tr)=>kind==='v2'?(tr==='dns'?proto+'dns':proto):(tr==='ssl'?'sshssl':tr==='direct'?'sshdirect':tr==='udp'?'sshudp':tr==='dns'?'sshdns':tr==='slowdns'?'sshslowdns':'sshws');
 const curBase=()=>baseOf(st.kind,st.proto,st.kind==='v2'?st.net:st.transport);
@@ -469,8 +474,11 @@ cConn.set(v2);connHint.textContent=t('f_conn_limit_ssh');
 if(subF)subF.set(!isUdp()&&!(v2&&st.net==='dns'));
 secLabel.textContent=(v2&&st.proto!=='trojan')?t('f_uuid'):t('f_password')
 }
+const nodeOpts=[{v:'',l:nodeLabel(''),i:'house'},...usableNodes.map(n=>({v:n.id,l:nodeLabel(n.id)+(n.online?'':' ('+t('nd_offline')+')'),i:'server'}))];
+const nodeCtl=usableNodes.length?(nodeOpts.length<=3?seg(nodeOpts,'',pickNode):dd(nodeOpts,'',pickNode,280)):null;
+const boxNode=nodeCtl?field(t('f_server'),nodeCtl,t('f_server_hint')):(ed&&a.node?el('div',{class:'kv'},el('span',{},ic('server'),t('f_server')),el('b',{},nodeLabel(a.node))):null);
 const form=el('div',{class:'form'},
-ed?null:boxKind,cProto,cTransport,cNet,cTls,cTlsHint,cUnav,
+boxNode,ed?null:boxKind,cProto,cTransport,cNet,cTls,cTlsHint,cUnav,
 field(t('f_name'),el('div',{class:'inp-row'},name,ed?null:genName)),
 el('label',{class:'f'},secLabel,el('div',{class:'inp-row'},secret,genSec)),
 el('div',{class:'f'},el('span',{},t('f_days')),expF.el,dchips([7,30,90,365,0],expF),el('small',{class:'muted'},t('f_exp_hint'))),
@@ -490,7 +498,7 @@ const b={secret:secret.value,quota_gb:quota.value,conn_limit:st.kind==='ssh'?con
 if(!ed||(x.d?x.d.getTime():0)!==(org?org.getTime():0))b.expires=x.d?Math.floor(U(x.d)/1000):0;
 try{
 if(ed){await api('PATCH','/api/accounts/'+a.name,b);if(subF)await subF.save(a.name);toast(t('done'));d.close();await loadAcc();drawRows()}
-else{const proto=st.kind==='ssh'?'ssh':st.proto;const r=await api('POST','/api/accounts',{...b,proto,name:name.value});if(subF)await subF.save(r.name);d.close();await loadAcc();drawRows();infoDlg(r.name)}
+else{const proto=st.kind==='ssh'?'ssh':st.proto;const r=await api('POST','/api/accounts',{...b,proto,name:name.value,node});if(subF)await subF.save(r.name);d.close();await loadAcc();drawRows();infoDlg(r.name)}
 }catch(e){terr(e)}
 },'pri'),
 ed?btn(t('regen'),'rotate',async()=>{if(await patch(a.name,{regen:true},t('regen_done')))d.close()}):null,
@@ -846,7 +854,7 @@ localStorage.setItem('lang',v);
 const d=document.documentElement;d.lang=v;d.dir=v==='ar'?'rtl':'ltr';LANG=v;
 shell();route()
 }
-const NAV=[['dashboard','gauge-high'],['accounts','users'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['system','gears']];
+const NAV=[['dashboard','gauge-high'],['accounts','users'],['nodes','server'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['system','gears']];
 const pageHead=p=>el('div',{class:'pg-h'},el('span',{class:'ico c1'},ic((NAV.find(x=>x&&x[0]===p)||[0,'gear'])[1])),el('h2',{},t('nav_'+p)));
 const VIEWS={
 dashboard:async()=>{await Promise.all([loadStats(),loadAcc()]);drawDash()},
@@ -854,6 +862,7 @@ accounts:async()=>{await loadAcc();viewAccounts()},
 customize:()=>viewSettings('customize'),
 security:()=>viewSettings('security'),
 protocols:()=>viewSettings('protocols'),
+nodes:()=>viewNodes(),
 bot:()=>viewSettings('bot'),
 api:()=>viewSettings('api'),
 system:()=>viewSettings('system')
