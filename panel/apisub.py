@@ -8,6 +8,7 @@ A "config" is one account plus the client-side settings chosen in the panel (TLS
 Several configs can be made from the same account, and each one is delivered through the API, the subscription, both or none.
 1.10.2: every API link has its own delivery structure ("links": share links, "json": every setting of the config on its own) and an optional
 AES-256-GCM encryption with a key chosen by the admin (the receiving app needs the key). Subscription links are never encrypted.
+1.11.2: a subscription link can have a password too (the same X-Api-Password mechanism as an API link; a password only, no encryption key).
 Only the values the admin changed are stored: everything else follows the panel (domain, ports, keys), so it stays correct later.
 
 This file owns the tables, the admin endpoints (/api/apicfg/...) and the public hash endpoint. app.py only calls setup(globals())
@@ -126,6 +127,11 @@ CREATE TABLE IF NOT EXISTS api_subs(account TEXT PRIMARY KEY,token TEXT NOT NULL
                     cur=[]
                 if not cur:
                     c.execute("UPDATE api_configs SET apis=? WHERE id=?",(json.dumps(ids),row["id"]))
+        # 1.11.2: per-subscription-link password (the same X-Api-Password mechanism as an API link; no encryption key for subscriptions)
+        scols={r[1] for r in c.execute("PRAGMA table_info(api_subs)")}
+        if "pw_on" not in scols:
+            c.execute("ALTER TABLE api_subs ADD COLUMN pw_on INTEGER NOT NULL DEFAULT 0")
+            c.execute("ALTER TABLE api_subs ADD COLUMN pw_hash TEXT NOT NULL DEFAULT ''")
         for row in c.execute("SELECT id,settings FROM api_configs WHERE settings LIKE '%locked%'").fetchall():
             try:
                 ov=json.loads(row["settings"])
@@ -436,15 +442,16 @@ def _json(obj,code=200):
     resp=Response(json.dumps(obj,separators=(",",":")),code,mimetype="application/json")
     resp.headers["Cache-Control"]="no-store"
     return resp
-def _pw_gate(k,ip):
-    """Password of an API link. Without the right password in the X-Api-Password header the link sends nothing but a
-    "password required" answer: no configs, no counters, no hint about what the link holds. Returns None when the request may continue."""
+def _pw_gate(k,ip,ident=None,label=None):
+    """Password of an API link or of a subscription link (ident/label name the subscription: its row has no id). Without the right
+    password in the X-Api-Password header the link sends nothing but a "password required" answer: no configs, no counters,
+    no hint about what the link holds. Returns None when the request may continue."""
     if not k["pw_on"]:
         return None
     now=time.time()
     for key in [x for x,v in PWF.items() if now-v[1]>PW_WINDOW]:
         PWF.pop(key,None)
-    key=(k["id"],ip)
+    key=(ident or k["id"],ip)
     f=PWF.get(key)
     if f and f[0]>=PW_TRIES:
         return _json({"password_required":True,"error":"too_many"},429)
@@ -464,7 +471,7 @@ def _pw_gate(k,ip):
     if len(PWF)>5000:
         PWF.clear()
     PWF[key]=[(f[0] if f else 0)+1,now]
-    A.audit("api-password-wrong",k["name"])
+    A.audit("api-password-wrong",label or k["name"])
     return _json({"password_required":True,"bad_password":True},403)
 def handle(h):
     """Called by app.py for GET /<h>. Returns a Response for an API or subscription hash, None when h is not one."""
@@ -526,6 +533,9 @@ def handle(h):
             return Response(body,mimetype=mime)
         s=c.execute("SELECT * FROM api_subs WHERE token=?",(h,)).fetchone()
         if s and s["enabled"] and sub_on():
+            gate=_pw_gate(s,ip,"sub:"+s["account"],"sub:"+s["account"])
+            if gate is not None:
+                return gate
             r=_acct(c,s["account"])
             if r and eligible(r) and A.calc(r,now)=="active":
                 links=[]
@@ -826,7 +836,7 @@ def cfg_del(cid):
 def _sub_json(c,r):
     s=c.execute("SELECT * FROM api_subs WHERE account=?",(r["name"],)).fetchone()
     n=c.execute("SELECT COUNT(*) FROM api_configs WHERE account=? AND delivery IN ('sub','both')",(r["name"],)).fetchone()[0]
-    return {"sub_on":sub_on(),"eligible":eligible(r),"enabled":bool(s and s["enabled"]),"url":A.page_url(s["token"]) if s else "","configs":n,"hits":s["hits"] if s else 0}
+    return {"sub_on":sub_on(),"eligible":eligible(r),"enabled":bool(s and s["enabled"]),"url":A.page_url(s["token"]) if s else "","configs":n,"hits":s["hits"] if s else 0,"pw_on":bool(s and s["pw_on"]),"pw_set":bool(s and s["pw_hash"])}
 def sub_get(account):
     c=A.db()
     try:
@@ -852,6 +862,23 @@ def sub_set(account):
                 c.execute("INSERT INTO api_subs(account,token,enabled,created) VALUES(?,?,1,?)",(r["name"],new_hash(),int(time.time())))
         if d.get("regen") and (s or d.get("enabled")):
             c.execute("UPDATE api_subs SET token=?,hits=0,last=0 WHERE account=?",(new_hash(),r["name"]))
+        if "password" in d or "pw_on" in d:
+            # the password needs a link to belong to: it is set together with (or after) enabling the link
+            s=c.execute("SELECT * FROM api_subs WHERE account=?",(r["name"],)).fetchone()
+            if not s:
+                return A.err("not_found",404)
+            pw=str(d["password"] or "").strip() if "password" in d else ""
+            if pw and not PW_RE.fullmatch(pw):
+                return A.err("api_bad_password")
+            pw_on=bool(d["pw_on"]) if "pw_on" in d else bool(s["pw_on"])
+            if pw_on and not pw and not s["pw_hash"]:
+                return A.err("api_bad_password")
+            if pw:
+                c.execute("UPDATE api_subs SET pw_hash=? WHERE account=?",(generate_password_hash(pw),r["name"]))
+                for x in [x for x in PWF if x[0]=="sub:"+r["name"]]:
+                    PWF.pop(x,None)
+            c.execute("UPDATE api_subs SET pw_on=? WHERE account=?",(1 if pw_on else 0,r["name"]))
+            A.audit("sub-password","%s on=%s%s"%(r["name"],pw_on," (changed)" if pw else ""))
         c.commit()
         return jsonify(_sub_json(c,r))
     finally:

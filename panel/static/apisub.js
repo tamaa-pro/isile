@@ -1,5 +1,5 @@
 'use strict';
-/* isile 1.10.5 (1.9.7): "API and subscription" card of the settings page, the configs window, and the subscription switch of the account dialog.
+/* isile 1.11.2 (1.9.7): "API and subscription" card of the settings page, the configs window, and the subscription switch of the account dialog.
    Loaded after i18n.js and before app.js; it only uses the helpers of app.js when a function runs. Backend: apisub.py */
 Object.assign(I18N.ar,{
 ap_title:'API ورابط الاشتراك',ap_desc:'يتيح لتطبيق VPN خاص أو لأي تطبيق يدعم رابط الاشتراك جلب كونفيجات حسابات محددة بالإعدادات التي تختارها هنا، فلا تكفي بيانات الحساب وحدها (TLS وPayload وSNI وغيرها).',
@@ -32,7 +32,7 @@ ch_host:'غيّره مثلاً إلى نطاق CDN أو عنوان آخر. ال�
 ch_payload:'الوسوم: [host] [port] [host_port] [crlf]',ch_proxyHost:'اتركه فارغاً لعدم استعمال بروكسي',ch_sni:'الفارغ = نطاق اللوحة',ch_dnsResolver:'مثل 8.8.8.8:53 أو dns.google:853 أو https://dns.google/dns-query',
 ch_dnsListen:'مثل 7000 أو 127.0.0.1:7000، والفارغ = تلقائي',ch_mux:'يصل التطبيق عبر JSON فقط، ولا يحمله الرابط',ch_dnsExtra:'خيارات تُمرَّر للمحرك كما هي',
 e_api_bad_field:'قيمة غير صالحة',e_api_bad_password:'كلمة المرور: من 4 إلى 64 حرفاً إنجليزياً أو رقماً أو رمزاً بلا مسافات',e_api_bad_enc_key:'مفتاح التشفير: من 8 إلى 128 حرفاً إنجليزياً أو رقماً أو رمزاً بلا مسافات',e_api_unsupported:'هذا الحساب غير مدعوم في التطبيق',e_too_many:'تم بلوغ الحد الأقصى',
-sub_f:'رابط الاشتراك',sub_f_on:'تفعيل رابط الاشتراك لهذا الحساب',sub_f_hint:'لا يُصدر الرابط شيئاً حتى تُنشأ كونفيجات من هذا الحساب وتُضبط على الإرسال عبر الاشتراك.',sub_f_na:'غير متاح لـ UDP Custom وV2Ray عبر DNS',sub_f_cfgs:'{0} كونفيج عبر الاشتراك',
+sub_f:'رابط الاشتراك',sub_f_on:'تفعيل رابط الاشتراك لهذا الحساب',sub_pw_hint:'لا يرسل الرابط أي بيانات قبل أن يُدخل التطبيق كلمة المرور الصحيحة (الترويسة X-Api-Password): يردّ بطلب كلمة المرور فتظهر للمستخدم نافذة إدخالها. كلمة مرور فقط، ولا علاقة لها بمفتاح التشفير. تُحفظ مشفّرة (هاش) ولا تُعرض بعد الحفظ.',sub_f_hint:'لا يُصدر الرابط شيئاً حتى تُنشأ كونفيجات من هذا الحساب وتُضبط على الإرسال عبر الاشتراك.',sub_f_na:'غير متاح لـ UDP Custom وV2Ray عبر DNS',sub_f_cfgs:'{0} كونفيج عبر الاشتراك',
 l_sub_link:'رابط الاشتراك'});
 Object.assign(I18N.en,{
 ap_title:'API & subscription',ap_desc:'Lets a private VPN app, or any app that supports subscription links, fetch the configs of chosen accounts with the settings you pick here, because the account credentials alone are not enough (TLS, payload, SNI and more).',
@@ -65,7 +65,7 @@ ch_host:'Change it to a CDN domain or another address, for example. Empty = the 
 ch_payload:'Tags: [host] [port] [host_port] [crlf]',ch_proxyHost:'Leave empty for no proxy',ch_sni:'Empty = the panel domain',ch_dnsResolver:'Such as 8.8.8.8:53, dns.google:853 or https://dns.google/dns-query',
 ch_dnsListen:'Such as 7000 or 127.0.0.1:7000; empty = automatic',ch_mux:'Reaches the app through JSON only; a link cannot carry it',ch_dnsExtra:'Flags passed to the engine as they are',
 e_api_bad_field:'Invalid value',e_api_bad_password:'Password: 4 to 64 English letters, digits or symbols, no spaces',e_api_bad_enc_key:'Encryption key: 8 to 128 English letters, digits or symbols, no spaces',e_api_unsupported:'This account is not supported by the app',e_too_many:'Limit reached',
-sub_f:'Subscription link',sub_f_on:'Enable the subscription link for this account',sub_f_hint:'The link returns nothing until configs are made from this account and set to be sent through the subscription.',sub_f_na:'Not available for UDP Custom and V2Ray over DNS',sub_f_cfgs:'{0} configs via subscription',
+sub_f:'Subscription link',sub_f_on:'Enable the subscription link for this account',sub_pw_hint:'The link sends no data until the app supplies the right password (the X-Api-Password header): it answers that a password is required and the app shows a window to type it. A password only, unrelated to any encryption key. It is stored as a hash and is not shown after saving.',sub_f_hint:'The link returns nothing until configs are made from this account and set to be sent through the subscription.',sub_f_na:'Not available for UDP Custom and V2Ray over DNS',sub_f_cfgs:'{0} configs via subscription',
 l_sub_link:'Subscription link'});
 const APS={snap:null};
 const apNum=(n)=>n.toLocaleString(LANG==='ar'?'ar-u-nu-latn':'en');
@@ -270,18 +270,31 @@ async function subField(a){
 let s;
 try{s=await api('GET','/api/apicfg')}catch(e){return null}
 if(!s.sub_on)return null;
-let on=false,url='',n=0;
-if(a){try{const r=await api('GET','/api/apicfg/sub/'+a.name);on=r.enabled;url=r.url;n=r.configs}catch(e){}}
-const orig=on;
+let on=false,url='',n=0,pwOn=false,pwSet=false;
+if(a){try{const r=await api('GET','/api/apicfg/sub/'+a.name);on=r.enabled;url=r.url;n=r.configs;pwOn=!!r.pw_on;pwSet=!!r.pw_set}catch(e){}}
+const orig=on,origPwOn=pwOn;
+let okv=true;
 const note=el('small',{class:'muted'},t('sub_f_hint'));
 const na=el('small',{class:'muted'},ic('circle-info'),' '+t('sub_f_na'));
 const urlBox=el('div',{class:'inp-row'});
+/* password of the subscription link: only a password (no encryption key); sent by the app in the X-Api-Password header */
+const pwin=el('input',{type:'password',dir:'ltr',autocomplete:'new-password',spellcheck:'false',maxlength:64,placeholder:t(pwSet?'ap_pw_ph_set':'ap_pw_ph')});
+const pwSaved=el('small',{class:'muted'},ic('circle-check'),' '+t('ap_pw_saved'));
+const pwBox=el('div',{class:'f'},el('div',{class:'inp-row'},pwin,el('button',{type:'button',class:'icon-btn',title:t('ap_pw_show'),onclick:()=>{pwin.type=pwin.type==='password'?'text':'password'}},ic('eye'))),pwSaved,el('small',{class:'muted'},t('ap_pw_note',8)));
+const pwSw=sw(pwOn,v=>{pwOn=v;paint()});
+const pwRow=el('div',{class:'f'},el('div',{class:'kv'},el('span',{},ic('key'),t('ap_pw')),pwSw),el('small',{class:'muted'},t('sub_pw_hint')),pwBox);
 const sws=sw(on,v=>{on=v;paint()});
 const paint=()=>{
 if(on&&url){const i=el('input',{readonly:true,dir:'ltr',value:url});urlBox.replaceChildren(i,el('button',{type:'button',class:'icon-btn',title:t('copy'),onclick:()=>copy(url)},ic('copy')),el('button',{type:'button',class:'icon-btn',title:t('ap_regen'),onclick:()=>ask(t('ap_regen_confirm'),t('ap_regen'),async()=>{try{const r=await api('PUT','/api/apicfg/sub/'+a.name,{enabled:true,regen:true});url=r.url;paint()}catch(e){terr(e);return false}},{danger:false})},ic('rotate')));urlBox.hidden=false}
-else{urlBox.replaceChildren();urlBox.hidden=true}};
-const box=el('div',{class:'f'},el('span',{},t('sub_f')),el('div',{class:'kv'},el('span',{},t('sub_f_on')),sws),urlBox,note,a&&n?el('small',{class:'muted'},t('sub_f_cfgs',n)):null,na);
-let okv=true;
-const set=v=>{okv=!!v;box.hidden=false;sws.hidden=!okv;note.hidden=!okv;na.hidden=okv;urlBox.hidden=!okv||!(on&&url)};
+else{urlBox.replaceChildren();urlBox.hidden=true}
+pwRow.hidden=!(okv&&on);pwBox.hidden=!pwOn;pwSaved.hidden=!(pwOn&&pwSet)};
+const box=el('div',{class:'f'},el('span',{},t('sub_f')),el('div',{class:'kv'},el('span',{},t('sub_f_on')),sws),urlBox,pwRow,note,a&&n?el('small',{class:'muted'},t('sub_f_cfgs',n)):null,na);
+const set=v=>{okv=!!v;box.hidden=false;sws.hidden=!okv;note.hidden=!okv;na.hidden=okv;urlBox.hidden=!okv||!(on&&url);pwRow.hidden=!(okv&&on)};
 paint();set(true);
-return{el:box,set,save:async name=>{if(!okv||on===orig)return;try{await api('PUT','/api/apicfg/sub/'+name,{enabled:on})}catch(e){terr(e)}}}}
+return{el:box,set,save:async name=>{
+if(!okv)return;
+const pv=pwin.value.trim(),pwChanged=pwOn!==origPwOn||!!pv;
+if(on===orig&&!(on&&pwChanged))return;
+const b={enabled:on};
+if(on&&pwChanged){b.pw_on=pwOn;if(pv)b.password=pv}
+try{await api('PUT','/api/apicfg/sub/'+name,b)}catch(e){terr(e)}}}}
