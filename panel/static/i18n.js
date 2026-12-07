@@ -3,6 +3,7 @@ let LANG='en';
 try{LANG=localStorage.getItem('lang')||'en'}catch(e){}
 const I18N={
 ar:{
+pg_stats:'إحصائيات الحساب',pg_time:'الوقت',pg_data:'البيانات',pg_devices:'الأجهزة',pg_account:'الحساب',pg_conn:'الاتصال',pg_online:'متصل',pg_idle:'بلا حركة',pg_offline:'غير متصل',pg_limit:'الحد',pg_used:'المستهلك',pg_rem:'المتبقي',pg_pct:'نسبة الاستهلاك',pg_devlimit:'حد الأجهزة',pg_activec:'الاتصالات النشطة',pg_via:'متصل عبر',pg_seen:'آخر ظهور',pg_now:'الآن',pg_proto:'البروتوكول',pg_server:'الخادم',pg_updated:'آخر تحديث قبل {0}',pg_every:'تحديث تلقائي كل {0} ث',pg_ago:'منذ {0}',pg_s:'{0} ث',pg_noexp:'بلا انتهاء',
 app_title:'لوحة VPN',login_title:'تسجيل الدخول',login_user:'اسم المشرف',login_pass:'كلمة المرور',login_btn:'دخول',
 nav_dashboard:'الرئيسية',nav_accounts:'الحسابات',nav_settings:'الإعدادات',nav_customize:'تخصيص واجهة اللوحة',nav_security:'الأمان',nav_protocols:'البروتوكولات',nav_api:'API',nav_system:'النظام',menu_open:'فتح القائمة',menu_close:'إغلاق القائمة',logout:'تسجيل الخروج',lang_btn:'EN',
 close:'إغلاق',cancel:'إلغاء',copy:'نسخ',copied:'تم النسخ',copy_fail:'تعذر النسخ',done:'تم',deleted:'تم الحذف',save:'حفظ',create:'إنشاء',confirm:'تأكيد',
@@ -38,6 +39,7 @@ tf_enable:'تفعيل التحقق بخطوتين',tf_remove:'إزالة الت�
 sm_title:'مدة الجلسة',sm_midnight:'حتى منتصف الليل (الافتراضي)',sm_24h:'24 ساعة',sm_48h:'48 ساعة',sm_7d:'7 أيام',sm_never:'دائمة',sm_hint:'تُطبَّق على الجلسات الجديدة فقط. الافتراضي ينتهي عند منتصف الليل بتوقيت اللوحة',sm_warn:'تحذير: الجلسة الدائمة لا تنتهي أبداً حتى تغلقها يدوياً أو تغيّر كلمة المرور، وأي شخص يصل إلى الجهاز أو ملف الكوكيز يدخل اللوحة بدون كلمة مرور. استخدمها فقط على جهاز موثوق. المتابعة؟',sm_saved:'تم حفظ مدة الجلسة',sm_confirm_t:'جلسة دائمة'
 },
 en:{
+pg_stats:'Account statistics',pg_time:'Time',pg_data:'Data',pg_devices:'Devices',pg_account:'Account',pg_conn:'Connection',pg_online:'Online',pg_idle:'Idle',pg_offline:'Offline',pg_limit:'Limit',pg_used:'Used',pg_rem:'Remaining',pg_pct:'Used %',pg_devlimit:'Device limit',pg_activec:'Active connections',pg_via:'Connected via',pg_seen:'Last seen',pg_now:'Now',pg_proto:'Protocol',pg_server:'Server',pg_updated:'Updated {0} ago',pg_every:'auto refresh {0}s',pg_ago:'{0} ago',pg_s:'{0}s',pg_noexp:'No expiry',
 app_title:'VPN Panel',login_title:'Sign in',login_user:'Admin username',login_pass:'Password',login_btn:'Sign in',
 nav_dashboard:'Dashboard',nav_accounts:'Accounts',nav_settings:'Settings',nav_customize:'Customize panel',nav_security:'Security',nav_protocols:'Protocols',nav_api:'API',nav_system:'System',menu_open:'Open menu',menu_close:'Close menu',logout:'Sign out',lang_btn:'عربي',
 close:'Close',cancel:'Cancel',copy:'Copy',copied:'Copied',copy_fail:'Copy failed',done:'Done',deleted:'Deleted',save:'Save',create:'Create',confirm:'Confirm',

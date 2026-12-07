@@ -66,6 +66,37 @@ def row_of(nid):
         return c.execute("SELECT * FROM nodes WHERE id=?",(nid,)).fetchone()
     finally:
         c.close()
+IP4_RE=re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
+KEY_RE=re.compile(r"^[A-Za-z0-9+/=_.-]{0,128}$")
+ARG_RE=re.compile(r"^[A-Za-z0-9 ./:=,@?&%+~_\[\]-]{0,200}$")
+def _host_ok(v):
+    return isinstance(v,str) and (v=="" or bool(DOM_RE.fullmatch(v) or IP4_RE.fullmatch(v)))
+def clean_profile(p):
+    """The profile a node reports, reduced to values of the expected shape (or None): a node must not be able to put anything else
+    into the links and commands the master hands out for its accounts."""
+    if not isinstance(p,dict):
+        return None
+    vd=p.get("vd") if isinstance(p.get("vd"),dict) else {}
+    sd=p.get("sd") if isinstance(p.get("sd"),dict) else {}
+    args=vd.get("args") if isinstance(vd.get("args"),list) else []
+    adv=vd.get("adv") if isinstance(vd.get("adv"),list) else []
+    try:
+        port=int(p.get("ssh_port"))
+        adv=[int(adv[0]),int(adv[1])] if len(adv)>=2 else [0,0]
+    except (TypeError,ValueError):
+        return None
+    if not _host_ok(p.get("host")) or not _host_ok(p.get("ip")) or not 1<=port<=65535:
+        return None
+    for dom in (vd.get("domain",""),sd.get("domain","")):
+        if not _host_ok(dom):
+            return None
+    for k in (vd.get("pub",""),sd.get("pub","")):
+        if not isinstance(k,str) or not KEY_RE.fullmatch(k):
+            return None
+    args=[str(x) for x in args[:3]]+[""]*(3-len(args[:3]))
+    if not all(ARG_RE.fullmatch(x) for x in args):
+        args=["","",""]   # unusual characters: the client details fall back to the defaults instead of being passed on
+    return {"host":p["host"],"ip":p["ip"],"tls_on":bool(p.get("tls_on")),"ssh_port":port,"vd":{"domain":vd.get("domain",""),"pub":vd.get("pub",""),"args":args,"adv":adv},"sd":{"domain":sd.get("domain",""),"pub":sd.get("pub","")}}
 def report_of(row):
     try:
         j=json.loads(row["report"] or "{}")
@@ -316,6 +347,11 @@ def web_cmd(nid):
 def fail(ip):
     f=FAILS.get(ip)
     now=time.time()
+    if len(FAILS)>5000:
+        for k in [k for k,v in FAILS.items() if now-v[1]>300]:
+            FAILS.pop(k,None)
+        if len(FAILS)>5000:
+            FAILS.clear()
     if not f or now-f[1]>300:
         f=[0,now]
     f[0]+=1
@@ -372,6 +408,7 @@ def web_poll():
     rep=d.get("rep")
     if isinstance(rep,dict):
         try:
+            rep["profile"]=clean_profile(rep.get("profile"))
             txt=json.dumps(rep)
             if len(txt)<400000:
                 sets["report"]=txt
@@ -386,7 +423,7 @@ def web_poll():
             if isinstance(v,list) and len(v)>=5 and A.NAME_RE.fullmatch(str(n)):
                 try:
                     lv[n]=[int(v[0]),int(v[1]),int(v[2]),int(v[3]),1 if v[4] else 0]
-                except (TypeError,ValueError):
+                except (TypeError,ValueError,OverflowError):
                     pass
     NLIVE[nid]={"t":time.time(),"lv":lv}
     errs=d.get("errs")
@@ -400,7 +437,7 @@ def web_poll():
                 for n,u in list(d["usage"].items())[:20000]:
                     try:
                         c.execute("UPDATE accounts SET up=?,down=? WHERE name=? AND node=? AND ctr=? AND ?>=0 AND ?>=0",(int(u["u"]),int(u["d"]),str(n),nid,int(u["c"]),int(u["u"]),int(u["d"])))
-                    except (KeyError,TypeError,ValueError):
+                    except (KeyError,TypeError,ValueError,OverflowError):
                         pass
             if isinstance(d.get("links"),dict):
                 for n,v in list(d["links"].items())[:200]:
@@ -510,7 +547,32 @@ def build_report():
         pass
     combos=[{"k":x["k"],"p":x["p"],"m":x["m"],"enabled":bool(x["enabled"]),"avail":bool(x["avail"]),"why":x.get("why","")} for x in A.combo_info()]
     return {"stats":j if s==200 else None,"combos":combos,"profile":prof,"psig":hashlib.sha1(json.dumps(prof,sort_keys=True).encode()).hexdigest()[:12],"ver":A.VERSION}
+def row_ok(row):
+    """Shape check of an account row received from the master, before it touches system users, Xray or the database."""
+    try:
+        pr=row["proto"]
+        sec=str(row["secret"])
+        if not A.NAME_RE.fullmatch(str(row["name"])) or pr not in A.PROTOS:
+            return False
+        if pr in A.V2[:2]:
+            if not A.UUID_RE.fullmatch(sec):
+                return False
+        elif not A.SECRET_RE.fullmatch(sec):
+            return False
+        if row["tls"] not in ("tls","plain","both") or row["transport"] not in A.TRANSPORTS:
+            return False
+        if not re.fullmatch(r"[0-9a-f]{24}",str(row["ptoken"])):
+            return False
+        for k in ("created","expires","quota","up","down","conn_limit","public","manual","rev","ctr"):
+            if int(row[k])<0:
+                return False
+        return len(str(row["note"] or ""))<=100
+    except (KeyError,TypeError,ValueError):
+        return False
 def apply_row(c,row,ex,errs):
+    if not row_ok(row):
+        errs.append("%s: rejected (unexpected values)"%str(row.get("name") if isinstance(row,dict) else "?")[:30])
+        return False
     name=row["name"]
     cols=("proto","secret","created","expires","quota","note","manual","tls","transport","conn_limit","public","ptoken","rev","ctr")
     if ex is None:
@@ -549,6 +611,8 @@ def apply_sync(upsert,drop):
                 except Exception as e:
                     errs.append("%s: %s"%(row.get("name"),e))
             for n in drop:
+                if not A.NAME_RE.fullmatch(str(n)):
+                    continue
                 ex=c.execute("SELECT proto FROM accounts WHERE name=?",(n,)).fetchone()
                 if ex:
                     if ex["proto"]=="ssh":

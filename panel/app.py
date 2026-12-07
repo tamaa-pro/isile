@@ -78,6 +78,7 @@ LOCK=threading.RLock()
 FAILS={}
 CPU={}
 ACTIVE={}
+SEEN={}      # account -> last time it was seen connected (memory only, starts empty after a restart)
 ACTIVE_MIN=1024
 ACTIVE_TTL=25
 RUN=None
@@ -239,7 +240,12 @@ def next_uid(c):
     if u>=UID1:
         raise RuntimeError("no free uid")
     return u
+def _pw_safe(n,pw):
+    # chpasswd reads "name:password" lines: a newline or colon in either value must never reach it
+    if not NAME_RE.fullmatch(str(n)) or not SECRET_RE.fullmatch(str(pw)):
+        raise RuntimeError("bad account values")
 def ssh_add(n,pw,uid):
+    _pw_safe(n,pw)
     r=sh(["useradd","-M","-N","-g","vpnusers","-s","/usr/sbin/nologin","-u",str(uid),n])
     if r.returncode:
         raise RuntimeError(r.stderr.strip() or "useradd failed")
@@ -248,6 +254,7 @@ def ssh_add(n,pw,uid):
         sh(["userdel","-f",n])
         raise RuntimeError(r.stderr.strip() or "chpasswd failed")
 def ssh_pass(n,pw):
+    _pw_safe(n,pw)
     sh(["chpasswd"],inp=n+":"+pw+"\n")
     sh(["pkill","-KILL","-u",n])
 def ssh_lock(n,lock):
@@ -836,6 +843,8 @@ def is_live(n,proto,status,conn):
     if proto=="ssh":
         return conn>0
     return time.time()-ACTIVE.get(n,0)<ACTIVE_TTL
+def last_seen(n):
+    return int(max(SEEN.get(n,0),ACTIVE.get(n,0)))
 def is_flow(n,proto,live):
     """Connected AND data moving: for SSH at least one session passed data in the last seconds (an idle session is only connected)."""
     if not live:
@@ -1286,6 +1295,11 @@ def conn_cycle():
         SSH_OVER.pop(n,None)
     CONN_TOTAL.clear()
     CONN_TOTAL.update(tot)
+    for n,v in new.items():
+        if v.get("sess",0)>0 or v.get("hw",0)>0:
+            SEEN[n]=now
+    if len(SEEN)>CONN_MAX*20:
+        SEEN.clear()
     CONN=new
 def conn_x(n):
     cn=CONN.get(n,{})
@@ -1530,6 +1544,8 @@ def fail(ip):
     now=time.time()
     for k in [k for k,v in FAILS.items() if now-v[1]>900]:
         FAILS.pop(k,None)
+    if len(FAILS)>20000:
+        FAILS.clear()
     f=FAILS.get(ip,[0,now])
     FAILS[ip]=[f[0]+1,now]
 @app.before_request
@@ -2980,6 +2996,16 @@ def server_cc():
     return ""
 def hwid_limited(ip):
     now=time.time()
+    if len(HW_RATE)>5000:
+        for k in [k for k,v in HW_RATE.items() if now-v[1]>60]:
+            HW_RATE.pop(k,None)
+        if len(HW_RATE)>5000:
+            HW_RATE.clear()
+    if len(HW_BAD)>5000:
+        for k in [k for k,v in HW_BAD.items() if now-v[1]>600]:
+            HW_BAD.pop(k,None)
+        if len(HW_BAD)>5000:
+            HW_BAD.clear()
     r=HW_RATE.get(ip)
     if not r or now-r[1]>60:
         r=HW_RATE[ip]=[0,now]
@@ -3057,7 +3083,11 @@ def public_api(name):
     cn=CONN.get(name,{})
     act=is_live(name,r["proto"],r["status"],cn.get("sess",0))
     spu,spd=speed_of(name) if act else (0,0)
-    return jsonify(flow=is_flow(name,r["proto"],act),conn=cn.get("n",0),conn_mode=CONN_MODE[0],conn_limit=r["conn_limit"],name=r["name"],proto=r["proto"],transport=r["transport"],tls=r["tls"],status=r["status"],active=act,up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],sp_up=spu,sp_down=spd,now=int(time.time()),cc=server_cc())
+    try:
+        prof=nodes.profile(r["node"]) if r["node"] else None
+    except (KeyError,IndexError):
+        prof=None
+    return jsonify(server=(prof or {}).get("host") or host(),seen=int(time.time()) if act else last_seen(name),flow=is_flow(name,r["proto"],act),conn=cn.get("n",0),conn_mode=CONN_MODE[0],conn_limit=r["conn_limit"],name=r["name"],proto=r["proto"],transport=r["transport"],tls=r["tls"],status=r["status"],active=act,up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],sp_up=spu,sp_down=spd,now=int(time.time()),cc=server_cc())
 @app.get("/<name>")
 def public_page(name):
     name=name.lower()

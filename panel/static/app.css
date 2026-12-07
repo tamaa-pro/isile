@@ -210,17 +210,32 @@ dialog.cl::backdrop{animation:fadeo .17s ease forwards}
 .dot.live{background:var(--ok);opacity:1;animation:pulse 1.6s ease-out infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.65)}70%{box-shadow:0 0 0 10px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
 .live-row{display:inline-flex;align-items:center;gap:8px}
-.pubwrap{width:min(520px,100%);display:grid;gap:14px}
-.pub-tools{display:flex;justify-content:flex-end;gap:6px}
-.pub{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:26px 24px;box-shadow:var(--shadow);display:grid;gap:16px}
-.pub-h{display:grid;gap:10px;justify-items:center;text-align:center}
-.pub-h h2{direction:ltr;word-break:break-all}
-.pub-h .row{justify-content:center}
-.pub-sec{display:grid;gap:6px}
-.pub-sec .meter{height:10px}
-.pub-big{font-size:22px;font-weight:700}
-.pub-nf{text-align:center;padding:20px;color:var(--mut);display:grid;gap:12px;font-size:16px}
-.pub-nf i{font-size:34px;color:var(--bad)}
+.pg{width:100%;max-width:880px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 14px 28px;display:grid;gap:12px}
+.pg-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.pg-h h1{margin:0;font-size:24px;line-height:1.25;font-weight:800;letter-spacing:.2px;direction:ltr;word-break:break-all;text-align:start}
+.pg-sub{color:var(--mut);font-size:14px;margin-top:2px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pg-tools{display:flex;gap:6px;flex-shrink:0}
+.pg-box{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px 18px;display:grid;gap:0}
+.pg-lbl{font-size:13px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:var(--pri-l);margin-bottom:8px}
+.pg-big{font-size:32px;line-height:1.2;font-weight:800;direction:ltr;unicode-bidi:isolate;text-align:start;font-variant-numeric:tabular-nums}
+.pg-big.clk{direction:inherit;unicode-bidi:plaintext;font-size:28px}
+.pg-cap{font-size:14px;color:var(--mut);margin:2px 0 10px}
+.pg-box .meter{height:10px;margin:2px 0 12px}
+.pg-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line);font-size:16px}
+.pg-box>.pg-row:first-child{border-top:0;padding-top:2px}
+.pg-row>span{color:var(--tx);display:inline-flex;align-items:center;gap:8px}
+.pg-row>b{font-weight:700;text-align:end;word-break:break-word}
+.pg-name{font-size:22px;font-weight:800;direction:ltr;word-break:break-all}
+.pg-tag{color:#fff!important;display:inline-flex;align-items:center;gap:6px;padding:4px 14px;border-radius:99px;font-size:13px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:#fff;background:var(--mut);white-space:nowrap}
+.pg-tag.ok{background:#16a34a}
+.pg-tag.info{background:#2563eb}
+.pg-tag.off{background:#64748b}
+.pg-tag.bad{background:#dc2626}
+.pg-tag.warn{background:#d97706}
+.pg-foot{text-align:center;color:var(--mut);font-size:13px;padding:6px 0 0;direction:ltr}
+.pg-nf{text-align:center;padding:40px 18px;color:var(--mut);display:grid;gap:12px;font-size:16px}
+.pg-nf i{font-size:34px;color:var(--bad)}
+@media(min-width:700px){.pg{padding-top:28px}.pg-box{padding:20px 24px}.pg-big{font-size:38px}}
 .ctr{text-align:center}
 .dtv{direction:ltr;unicode-bidi:isolate;display:inline-block}
 .dtf{display:grid;gap:8px}
@@ -250,7 +265,7 @@ dialog.cl::backdrop{animation:fadeo .17s ease forwards}
 .note-t{white-space:pre-wrap;word-break:break-word}
 /* selection: data stays selectable, interface chrome does not */
 dialog,.dlg-h,.dlg-f,.f>span,.f small,.chips,.seg,.cal,.toolbar,.srow-t,.item-h{-webkit-user-select:none;user-select:none}
-input,textarea,select,td,.log,.tile-v,.tile-s,.kv b,.pt b,.li-h b,.li-r b,.pub-big,.pub-h h2,.err,.note-t{-webkit-user-select:text;user-select:text}
+input,textarea,select,td,.log,.tile-v,.tile-s,.kv b,.pt b,.li-h b,.li-r b,.pg-big,.pg-h h1,.pg-name,.pg-row b,.err,.note-t{-webkit-user-select:text;user-select:text}
 td .pb,td .pill,td .acts,td button,.kv-v .pill{-webkit-user-select:none;user-select:none}
 /* hover only on devices that really hover (no sticky hover after a tap) */
 @media(hover:hover){
