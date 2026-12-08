@@ -41,7 +41,7 @@ const used=usedOf(a),vp=vpct();
 const loc=has('location')&&locInfo(a.cc);
 const head=el('div',{class:'pub-h'},
 el('span',{class:'logo big'},ic(pm?pm.i:'shield-halved')),
-el('h2',{},a.name),
+has('name')?el('h2',{},a.name):null,
 (a.protocol||a.status)?el('div',{class:'row'},a.protocol?el('span',{class:'pb p-'+K},ic(pm?pm.i:'shield-halved'),pm?pm.n:a.protocol.proto):null,a.protocol?el('span',{class:'muted sm'},tagOf(a.protocol)):null,a.status?el('span',{class:'pill '+SC[a.status]},t('st_'+a.status)):null):null,
 loc?el('div',{class:'kv'},el('span',{},ic('location-dot'),t('p_location')),el('b',{},loc)):null,
 has('conn')?el('div',{class:'kv'},el('span',{},ic('wifi'),t('c_live')),el('span',{class:'live-row'},el('span',{class:'dot'+(a.active?' live':'')}),t(a.active?(a.flow===false?'live_idle':'live_on'):'live_off'))):null,
@@ -71,7 +71,8 @@ const used=usedOf(a),vp=vpct(),K=a.protocol?pk(a.protocol):null;
 const nowS=D.now+(Date.now()-OKAT)/1000;
 const kids=[];
 kids.push(el('div',{class:'pg-top'},el('div',{class:'pg-h'},el('h1',{},'VPN'),el('div',{class:'pg-sub'},t('pg_stats'))),el('div',{class:'pg-tools',id:'tools'})));
-if(true){const b=el('div',{class:'pg-box'},el('div',{class:'pg-row'},el('span',{class:'pg-name'},a.name),has('status')?tag(SC[a.status]||'off',t('st_'+a.status)):null));
+if(has('name')||has('status')||has('conn')){const b=el('div',{class:'pg-box'});
+if(has('name')||has('status'))b.append(el('div',{class:'pg-row'},el('span',{class:'pg-name'},has('name')?a.name:''),has('status')?tag(SC[a.status]||'off',t('st_'+a.status)):null));
 if(has('conn'))b.append(el('div',{class:'pg-row'},el('span',{},t('pg_conn')),a.active?tag(a.flow===false?'warn':'info',t(a.flow===false?'pg_idle':'pg_online')):tag('off',t('pg_offline'))));
 kids.push(b)}
 if(has('left')||has('expires')||has('created'))kids.push(box(t('pg_time'),
@@ -121,7 +122,7 @@ const kids=[el('div',{class:'pg-top'},el('div'),el('div',{class:'pg-tools',id:'t
 // hero
 const loc=has('location')&&locInfo(a.cc);
 const chips=[a.protocol?el('span',{class:'vz-chip'},ic(pm.i),pm.n+' · '+tagOf(a.protocol)):null,has('server')&&a.server?el('span',{class:'vz-chip'},ic('server'),a.server):null,loc?el('span',{class:'vz-chip'},ic('location-dot'),loc):null,has('via')&&a.via?el('span',{class:'vz-chip'},ic('route'),(PM[pk(a.via)]||{n:a.via.proto}).n):null,has('seen')?el('span',{class:'vz-chip'},ic('eye'),seenText(a,nowS)):null].filter(Boolean);
-kids.push(el('div',{class:'vz-card'},el('div',{class:'vz-hero'},el('span',{class:'vz-av'},ic(pm?pm.i:'shield-halved')),el('div',{},el('h1',{},a.name),el('div',{class:'vz-tags'},has('status')?tag(SC[a.status]||'off',t('st_'+a.status)):null,has('conn')?(a.active?tag(a.flow===false?'warn':'info',t(a.flow===false?'pg_idle':'pg_online')):tag('off',t('pg_offline'))):null))),chips.length?el('div',{class:'vz-chips'},chips):null));
+kids.push(el('div',{class:'vz-card'},el('div',{class:'vz-hero'},el('span',{class:'vz-av'},ic(pm?pm.i:'shield-halved')),el('div',{},has('name')?el('h1',{},a.name):null,el('div',{class:'vz-tags'},has('status')?tag(SC[a.status]||'off',t('st_'+a.status)):null,has('conn')?(a.active?tag(a.flow===false?'warn':'info',t(a.flow===false?'pg_idle':'pg_online')):tag('off',t('pg_offline'))):null))),chips.length?el('div',{class:'vz-chips'},chips):null));
 // rings
 const grid=[];
 if(has('left')){

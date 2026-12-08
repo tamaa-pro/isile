@@ -863,7 +863,7 @@ def public_on():
     return get("public_page","0")=="1"
 def token_mode():
     return get("public_token","0")=="1"
-PUB_GROUPS=(("state",("status","conn")),("time",("left","expires","created")),("data",("used","limit","remaining","percent","updown","speed")),("dev",("dev_limit","dev_active","via","seen")),("acc",("protocol","server","location")))
+PUB_GROUPS=(("state",("name","status","conn")),("time",("left","expires","created")),("data",("used","limit","remaining","percent","updown","speed")),("dev",("dev_limit","dev_active","via","seen")),("acc",("protocol","server","location")))
 PUB_FIELDS=tuple(f for g in PUB_GROUPS for f in g[1])
 PUB_STYLES=("classic","sections","visual")
 def pub_style():
@@ -3112,7 +3112,9 @@ def public_api(name):
     act=is_live(name,r["proto"],r["status"],cn.get("sess",0))
     now=int(time.time())
     used=r["up"]+r["down"]
-    o={"name":name,"style":pub_style(),"fields":vis,"now":now}
+    o={"style":pub_style(),"fields":vis,"now":now}
+    if "name" in vis:
+        o["name"]=name
     def has(*k):
         return any(x in vis for x in k)
     if "status" in vis:
