@@ -863,6 +863,23 @@ def public_on():
     return get("public_page","0")=="1"
 def token_mode():
     return get("public_token","0")=="1"
+PUB_GROUPS=(("state",("status","conn")),("time",("left","expires","created")),("data",("used","limit","remaining","percent","updown","speed")),("dev",("dev_limit","dev_active","via","seen")),("acc",("protocol","server","location")))
+PUB_FIELDS=tuple(f for g in PUB_GROUPS for f in g[1])
+PUB_STYLES=("classic","sections","visual")
+def pub_style():
+    v=get("public_style","sections")
+    return v if v in PUB_STYLES else "sections"
+def pub_hidden():
+    return {f for f in get("public_hide","").split(",") if f in PUB_FIELDS}
+def pub_restrict_own():
+    return get("public_restrict","1")=="1"
+def pub_visible(r):
+    """Fields of the public page an account may show: an account whose own page switch is on is exempt from the list when the
+    "restrict individually enabled pages" option is off."""
+    if r["public"] and not pub_restrict_own():
+        return list(PUB_FIELDS)
+    h=pub_hidden()
+    return [f for f in PUB_FIELDS if f not in h]
 def public_row(key):
     key=(key or "").lower()
     c=db()
@@ -1912,7 +1929,7 @@ def dns_of(dom):
 @auth
 def settings_get():
     s=gets("cap_gb","cap_basis")
-    o={"domain":get("domain",""),"panel_domain":panel_domain(),"panel_domain_on":panel_domain_on(),"server_ip":get("server_ip",""),"tls_on":tls_on(),"public_page":public_on(),"public_token":token_mode(),"banner":get("banner",DEFAULT_BANNER),"banner_on":get("banner_on","1")=="1","banner_default":DEFAULT_BANNER,"decoy_on":get("decoy_on","0")=="1","decoy_url":get("decoy_url",""),"tz":panel_tz(),"tz_region":tz_region(),"tz_utc":get("tz_utc","0")=="1","tz_list":tz_list(),"totp_on":bool(totp_secret()),"sess_mode":sess_mode(),"conn_mode":(lambda v:v if v in CONN_MODES else "ips")(get("conn_mode","ips")),"channel":channel_of(repo_info()[1])}
+    o={"domain":get("domain",""),"panel_domain":panel_domain(),"panel_domain_on":panel_domain_on(),"server_ip":get("server_ip",""),"tls_on":tls_on(),"public_page":public_on(),"public_token":token_mode(),"public_style":pub_style(),"public_hide":sorted(pub_hidden()),"public_restrict":pub_restrict_own(),"public_groups":[[g,list(f)] for g,f in PUB_GROUPS],"banner":get("banner",DEFAULT_BANNER),"banner_on":get("banner_on","1")=="1","banner_default":DEFAULT_BANNER,"decoy_on":get("decoy_on","0")=="1","decoy_url":get("decoy_url",""),"tz":panel_tz(),"tz_region":tz_region(),"tz_utc":get("tz_utc","0")=="1","tz_list":tz_list(),"totp_on":bool(totp_secret()),"sess_mode":sess_mode(),"conn_mode":(lambda v:v if v in CONN_MODES else "ips")(get("conn_mode","ips")),"channel":channel_of(repo_info()[1])}
     o.update(month_info())
     return jsonify(o)
 @app.post("/api/settings")
@@ -1964,6 +1981,16 @@ def settings_set():
         upd["public_page"]="1" if d["public_page"] else "0"
     if "public_token" in d:
         upd["public_token"]="1" if d["public_token"] else "0"
+    if "public_style" in d:
+        if d["public_style"] not in PUB_STYLES:
+            return err("bad_values")
+        upd["public_style"]=d["public_style"]
+    if "public_hide" in d:
+        if not isinstance(d["public_hide"],list) or any(f not in PUB_FIELDS for f in d["public_hide"]):
+            return err("bad_values")
+        upd["public_hide"]=",".join(f for f in PUB_FIELDS if f in d["public_hide"])
+    if "public_restrict" in d:
+        upd["public_restrict"]="1" if d["public_restrict"] else "0"
     dy={}
     if "decoy_on" in d:
         dy["decoy_on"]="1" if d["decoy_on"] else "0"
@@ -2358,7 +2385,7 @@ def do_reset():
             c.execute("DELETE FROM accounts")
             apisub.on_reset(c)
             c.execute("DELETE FROM daily")
-            c.execute("DELETE FROM settings WHERE k IN ('cap_gb','cap_basis','public_page','public_token','banner','banner_on')")
+            c.execute("DELETE FROM settings WHERE k IN ('cap_gb','cap_basis','public_page','public_token','public_style','public_hide','public_restrict','banner','banner_on')")
             c.commit()
             puts({"m_rx":0,"m_tx":0,"m_off":0})
             apply_banner(DEFAULT_BANNER)
@@ -3080,14 +3107,62 @@ def public_api(name):
     if not r:
         return err("not_found",404)
     name=r["name"]
+    vis=pub_visible(r)
     cn=CONN.get(name,{})
     act=is_live(name,r["proto"],r["status"],cn.get("sess",0))
-    spu,spd=speed_of(name) if act else (0,0)
-    try:
-        prof=nodes.profile(r["node"]) if r["node"] else None
-    except (KeyError,IndexError):
-        prof=None
-    return jsonify(server=(prof or {}).get("host") or host(),seen=int(time.time()) if act else last_seen(name),flow=is_flow(name,r["proto"],act),conn=cn.get("n",0),conn_mode=CONN_MODE[0],conn_limit=r["conn_limit"],name=r["name"],proto=r["proto"],transport=r["transport"],tls=r["tls"],status=r["status"],active=act,up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],sp_up=spu,sp_down=spd,now=int(time.time()),cc=server_cc())
+    now=int(time.time())
+    used=r["up"]+r["down"]
+    o={"name":name,"style":pub_style(),"fields":vis,"now":now}
+    def has(*k):
+        return any(x in vis for x in k)
+    if "status" in vis:
+        o["status"]=r["status"]
+    if "conn" in vis:
+        o["active"]=act
+        o["flow"]=is_flow(name,r["proto"],act)
+    if has("left"):
+        o["left"]=max(0,r["expires"]-now) if r["expires"] else None
+        o["span"]=max(0,r["expires"]-r["created"]) if r["expires"] else None
+    if "expires" in vis:
+        o["expires"]=r["expires"]
+    if "created" in vis:
+        o["created"]=r["created"]
+    if "used" in vis:
+        o["used"]=used
+    if "limit" in vis:
+        o["quota"]=r["quota"]
+    if "remaining" in vis:
+        o["rem"]=max(0,r["quota"]-used) if r["quota"] else -1
+    if "percent" in vis:
+        o["pct"]=round(used/r["quota"]*100,1) if r["quota"] else -1
+    if "updown" in vis:
+        o["up"]=r["up"]
+        o["down"]=r["down"]
+    if "speed" in vis:
+        spu,spd=speed_of(name) if act else (0,0)
+        o["sp_up"]=spu
+        o["sp_down"]=spd
+    if has("dev_limit","dev_active"):
+        o["counted"]=r["proto"]=="ssh" or CONN_MODE[0]=="hwid"
+        if "dev_limit" in vis:
+            o["conn_limit"]=r["conn_limit"]
+        if "dev_active" in vis:
+            o["conn"]=cn.get("n",0)
+    if "via" in vis:
+        o["via"]={"proto":r["proto"],"transport":r["transport"],"tls":r["tls"]} if is_live(name,r["proto"],r["status"],cn.get("sess",0)) else None
+    if "seen" in vis:
+        o["seen"]=now if act else last_seen(name)
+    if "protocol" in vis:
+        o["protocol"]={"proto":r["proto"],"transport":r["transport"],"tls":r["tls"]}
+    if "server" in vis:
+        try:
+            prof=nodes.profile(r["node"]) if r["node"] else None
+        except (KeyError,IndexError):
+            prof=None
+        o["server"]=(prof or {}).get("host") or host()
+    if "location" in vis:
+        o["cc"]=server_cc()
+    return jsonify(o)
 @app.get("/<name>")
 def public_page(name):
     name=name.lower()

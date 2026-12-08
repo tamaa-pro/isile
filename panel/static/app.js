@@ -814,7 +814,24 @@ field(t('lim_cap'),cap,t('lim_cap_hint')),
 field(t('lim_basis'),basisDd),
 field(t('lim_used'),usedIn),
 el('div',{class:'row'},btn(t('save'),'floppy-disk',saveLim,'pri'),btn(t('lim_reset'),'eraser',resetMonth)))),
-pub:()=>sec('eye',t('pg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('pg_desc')),seg([{v:'on',l:t('pg_on'),i:'eye'},{v:'off',l:t('pg_off'),i:'eye-slash'}],s.public_page?'on':'off',async v=>{try{await api('POST','/api/settings',{public_page:v==='on'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('div',{class:'f'},el('span',{},t('pg_token')),seg([{v:'name',l:t('pg_tok_name'),i:'user'},{v:'token',l:t('pg_tok_rand'),i:'key'}],s.public_token?'token':'name',async v=>{try{await api('POST','/api/settings',{public_token:v==='token'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('small',{class:'muted'},t('pg_token_hint'))))),
+pub:()=>{
+const hide=new Set(s.public_hide||[]);
+const save=async()=>{try{await api('POST','/api/settings',{public_hide:[...hide]});s.public_hide=[...hide];toast(t('pg_saved'))}catch(e){terr(e)}};
+const all=(s.public_groups||[]).flatMap(g=>g[1]);
+const cnt=el('span',{class:'muted sm'});
+const upd=()=>{cnt.textContent=t('pf_count',all.length-hide.size,all.length)};
+const list=el('div',{class:'pf-list'});list.hidden=true;
+const sws=[];
+const build=()=>{list.replaceChildren(...(s.public_groups||[]).map(([g,fs])=>el('div',{class:'pf-g'},el('div',{class:'pf-gt'},t('pf_g_'+g)),...fs.map(f=>{const b=sw(!hide.has(f),on=>{if(on)hide.delete(f);else hide.add(f);upd();save()});sws.push([f,b]);return el('div',{class:'kv'},el('span',{},t('pf_'+f)),b)}))))};
+build();upd();
+const caret=ic('chevron-down');
+const ddb=el('button',{type:'button',class:'btn ghost pf-btn',onclick:()=>{list.hidden=!list.hidden;caret.className='fa-solid fa-chevron-'+(list.hidden?'down':'up')}},ic('list-check'),el('span',{},t('ps_fields')),cnt,caret);
+const rsw=sw(s.public_restrict!==false,async on=>{try{await api('POST','/api/settings',{public_restrict:on});s.public_restrict=on;toast(t('pg_saved'))}catch(e){terr(e)}});
+return sec('eye',t('pg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('pg_desc')),
+seg([{v:'on',l:t('pg_on'),i:'eye'},{v:'off',l:t('pg_off'),i:'eye-slash'}],s.public_page?'on':'off',async v=>{try{await api('POST','/api/settings',{public_page:v==='on'});toast(t('pg_saved'))}catch(e){terr(e)}}),
+el('div',{class:'f'},el('div',{class:'pf-row'},ddb,el('div',{class:'pf-rs',title:t('ps_restrict')},el('span',{class:'sm'},t('ps_restrict')),rsw)),list,el('small',{class:'muted'},t('ps_restrict_hint'))),
+el('div',{class:'f'},el('span',{},t('ps_style')),seg([{v:'classic',l:t('ps_st_classic'),i:'id-card'},{v:'sections',l:t('ps_st_sections'),i:'table-list'},{v:'visual',l:t('ps_st_visual'),i:'chart-pie'}],s.public_style||'sections',async v=>{try{await api('POST','/api/settings',{public_style:v});s.public_style=v;toast(t('pg_saved'))}catch(e){terr(e)}})),
+el('div',{class:'f'},el('span',{},t('pg_token')),seg([{v:'name',l:t('pg_tok_name'),i:'user'},{v:'token',l:t('pg_tok_rand'),i:'key'}],s.public_token?'token':'name',async v=>{try{await api('POST','/api/settings',{public_token:v==='token'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('small',{class:'muted'},t('pg_token_hint')))))},
 bot:()=>typeof botCard==='function'?botCard():null,
 api:()=>typeof apiCard==='function'?apiCard():null,
 banner:()=>sec('bullhorn',t('bn_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('bn_desc')),el('div',{class:'kv'},el('span',{},t('bn_on')),bnSw),bnBox,el('div',{class:'row'},btn(t('save'),'floppy-disk',()=>saveBn({banner:bn.value,banner_on:bnOn}),'pri'),btn(t('bn_reset'),'rotate-left',async()=>{bn.value=s.banner_default||'';await saveBn({banner:bn.value,banner_on:bnOn})})))),
