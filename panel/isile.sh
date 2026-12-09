@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"   # Debian's plain `su` leaves the sbin directories out of PATH
 APP=/opt/vpnpanel
 DATA=/var/lib/vpnpanel
 PY="$APP/venv/bin/python"

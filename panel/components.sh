@@ -2,6 +2,7 @@
 # Usage: components.sh <install|uninstall|refresh> <xray|wsbridge|udpcustom|vaydns|slowdns>
 # Output goes to stdout/stderr: the caller (install.sh or the panel job) redirects it to the log.
 set -Eeuo pipefail
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"   # Debian's plain `su` leaves the sbin directories out of PATH
 export DEBIAN_FRONTEND=noninteractive
 APP=/opt/vpnpanel
 DATA=/var/lib/vpnpanel

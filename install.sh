@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"   # Debian's plain `su` leaves the sbin directories out of PATH
 # 1.9.7: stop package tools from drawing on the terminal while the progress screen is shown
 # (needrestart's dialog, apt-listchanges, debconf and ucf prompts used to scribble over it)
 export NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 DEBIAN_PRIORITY=critical APT_LISTCHANGES_FRONTEND=none UCF_FORCE_CONFFOLD=1
@@ -395,7 +396,11 @@ done
 [ "$(id -u)" -eq 0 ] || die "run this script as root"
 : > "$LOG"
 . /etc/os-release
-[ "$ID" = "ubuntu" ] || die "Ubuntu only (found: $ID)"
+case "$ID" in
+ubuntu) ;;
+debian) DV="${VERSION_ID:-99}"; case "$DV" in *[!0-9]*) ;; *) [ "$DV" -ge 12 ] || die "Debian 12 or newer is required (found: Debian $DV)";; esac;;   # testing/sid have no VERSION_ID: allowed
+*) die "Ubuntu or Debian only (found: $ID)";;
+esac
 OLDV="$(cat "$APP/panel/VERSION" 2>/dev/null || echo none)"
 ui_init
 STEP="choosing the version"
@@ -532,7 +537,7 @@ ui_progress_start
 STEP="installing packages"
 step 1
 L apt-get update -y
-L apt-get install -y nginx certbot python3 python3-venv python3-pip curl unzip nftables ufw openssl ca-certificates stunnel4
+L apt-get install -y nginx certbot python3 python3-venv python3-pip curl unzip nftables ufw openssl ca-certificates stunnel4 openssh-server iproute2 procps
 STUNNEL_BIN="$(command -v stunnel4 || command -v stunnel || true)"
 [ -n "$STUNNEL_BIN" ] || die "stunnel was not installed (package stunnel4)"
 STEP="creating users and directories"
@@ -580,6 +585,8 @@ mkdir -p /run/sshd
 SSH_PORT="$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}' || true)"
 SSH_PORT="${SSH_PORT:-22}"
 SSHD_CONF=/etc/ssh/sshd_config.d/99-vpnpanel.conf
+mkdir -p /etc/ssh/sshd_config.d
+grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' /etc/ssh/sshd_config || sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
 cat > "$SSHD_CONF" <<EOT
 PerSourcePenaltyExemptList 127.0.0.1,::1
 Match Group vpnusers

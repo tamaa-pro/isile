@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"   # Debian's plain `su` leaves the sbin directories out of PATH
 APP=/opt/vpnpanel
 DATA=/var/lib/vpnpanel
 dbget(){ python3 -c 'import sqlite3,sys;r=sqlite3.connect(sys.argv[1],timeout=10).execute("SELECT v FROM settings WHERE k=?",(sys.argv[2],)).fetchone();print(r[0] if r else "")' "$DATA/panel.db" "$1" 2>/dev/null || true; }
