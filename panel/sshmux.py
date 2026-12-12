@@ -2,6 +2,7 @@ import asyncio,ipaddress,json,os,socket,sys,time
 SSH_PORT=int(os.environ.get("SSH_PORT","22"))
 PUB_PORT=int(os.environ.get("MUX_PUBLIC_PORT","80"))
 TLS_PORT=int(os.environ.get("MUX_TLS_PORT","10444"))
+TLS_OPEN_PORT=int(os.environ.get("MUX_TLS_OPEN_PORT","10445"))   # TLS with an SNI that is not the panel's own: silent clients are SSH clients
 WEB_PLAIN=int(os.environ.get("MUX_WEB_PLAIN","10080"))
 WEB_TLS=int(os.environ.get("MUX_WEB_TLS","10443"))
 WEB_PLAIN_H2=int(os.environ.get("MUX_WEB_PLAIN_H2","10081"))
@@ -147,12 +148,13 @@ async def pipe(r,w):
             w.close()
     except Exception:
         pass
-async def handle(cr,cw,tls,dns=False):
+async def handle(cr,cw,tls,dns=False,open_sni=False):
     ip="-"
     sw=None
     ssh=False
     counted=False
     held=False
+    got=False
     lp=None
     t0=time.time()
     try:
@@ -178,7 +180,7 @@ async def handle(cr,cw,tls,dns=False):
         buf,timed=await sniff(cr,None)
         if not buf and not timed:
             return
-        if timed and not buf and not dns and not SILENT_SSH:
+        if timed and not buf and not dns and not SILENT_SSH and not open_sni:
             if HELD_N[0]>=HOLD_MAX or HELD.get(ip,0)>=HOLD_IP:
                 return
             HELD[ip]=HELD.get(ip,0)+1
@@ -196,6 +198,7 @@ async def handle(cr,cw,tls,dns=False):
                     HELD.pop(ip,None)
             if not buf:
                 return
+        got=bool(buf)
         ssh=buf.startswith(b"SSH-") or (timed and b"SSH-".startswith(buf))
         if ssh:
             if ip not in LOCAL:
@@ -232,7 +235,7 @@ async def handle(cr,cw,tls,dns=False):
                 CONN[ip]=n
             else:
                 CONN.pop(ip,None)
-            if time.time()-t0<5:
+            if time.time()-t0<5 and not (open_sni and not got):
                 strike(ip)
 ZONES=[]
 ZSTATE={"chk":0.0,"mt":None}
@@ -373,6 +376,7 @@ async def main():
                 raise
             print("IPv6 listener skipped:",e,file=sys.stderr)
     servers.append(await asyncio.start_server(lambda r,w:handle(r,w,True),"127.0.0.1",TLS_PORT,backlog=1024))
+    servers.append(await asyncio.start_server(lambda r,w:handle(r,w,True,False,True),"127.0.0.1",TLS_OPEN_PORT,backlog=1024))
     servers.append(await asyncio.start_server(lambda r,w:handle(r,w,False,True),"127.0.0.1",DNS_PORT,backlog=1024))
     try:
         df=DnsFront(asyncio.get_running_loop())

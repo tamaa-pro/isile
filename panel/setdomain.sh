@@ -205,21 +205,23 @@ socket = r:TCP_NODELAY=1
 socket = l:SO_KEEPALIVE=1
 [isile-tls]
 accept = 0.0.0.0:443
-connect = 127.0.0.1:10444
+connect = 127.0.0.1:10445
 cert = /etc/letsencrypt/live/$d/fullchain.pem
 key = /etc/letsencrypt/live/$d/privkey.pem
-protocol = proxy"
-if [ "$pdok" = 1 ]; then
-# Name-based virtual services (SNI): the panel subdomain gets its own certificate, the main domain keeps its own.
-# Any other name (or none) falls back to the first service above.
-STUN="$STUN
+protocol = proxy
 
 [isile-main]
 sni = isile-tls:$d
 connect = 127.0.0.1:10444
 cert = /etc/letsencrypt/live/$d/fullchain.pem
 key = /etc/letsencrypt/live/$d/privkey.pem
-protocol = proxy
+protocol = proxy"
+# Name-based virtual services (SNI). Visitors that use the real domain (browsers, the panel) go to the strict multiplexer port
+# 10444, where a silent connection is held until the client speaks. Any other name (or none), e.g. a custom SNI such as an
+# SSH SSL app uses, falls back to the first service above and reaches port 10445, where a silent connection is an SSH client
+# waiting for the server banner. The panel subdomain also gets its own certificate.
+if [ "$pdok" = 1 ]; then
+STUN="$STUN
 
 [isile-panel]
 sni = isile-tls:$PD
