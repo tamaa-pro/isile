@@ -149,7 +149,7 @@ el('div',{class:'kv'},el('span',{},t('nd_ip')),el('b',{class:'ltr'},m.host||'—
 el('div',{class:'kv'},el('span',{},t('nd_ver')),el('b',{class:'ltr'},m.ver||'—')),
 ms?ndStats(ms):null,
 el('div',{class:'row'},btn(t('nd_edit'),'pen-to-square',()=>ndEdit(null))));
-const tb=el('div',{class:'toolbar'},el('span',{class:'muted'},t('nd_hint')),btn(t('nd_add'),'plus',ndAdd,'pri'));
+const tb=el('div',{class:'nd-head'},el('div',{class:'nd-hd'},el('h2',{class:'nd-t'},ic('server'),t('nd_title')),el('div',{class:'nd-h2'},t('nd_hint'))),btn(t('nd_add'),'plus',ndAdd,'pri'));
 const cards=NODES.map(ndCard);
 v.replaceChildren(tb,el('div',{class:'ndgrid'},main,...cards),NODES.length?null:el('div',{class:'empty'},t('nd_empty')));
 clearInterval(NDTM);

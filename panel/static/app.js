@@ -9,6 +9,12 @@ const THEMES=[['blue','#6366f1','#06b6d4'],['red','#dc2626','#fb7185'],['green',
 const setTheme=(v,i)=>{try{localStorage.setItem('theme',v);localStorage.setItem('inv',i?'1':'0')}catch(e){}const d=document.documentElement;d.dataset.theme=v;if(i)d.dataset.inv='1';else delete d.dataset.inv};
 const INVSW={blue:['#503bdc','#20319e'],red:['#a8291b','#7b1728'],green:['#186546','#134925'],purple:['#8229bd','#4b2595'],cyan:['#125f85','#0c464a'],orange:['#c35b00','#9c3900'],pink:['#a92346','#741b4b'],gold:['#917600','#745300'],navy:['#2645df','#153f76'],teal:['#126367','#0f483b'],lime:['#518700','#456200'],fuchsia:['#982494','#632077'],wine:['#ac212f','#771a3c'],coffee:['#70542a','#5a3725'],slate:['#495882','#31414f']};
 const pk=a=>a.proto==='ssh'?(a.transport==='ssl'?'sshssl':a.transport==='direct'?'sshdirect':a.transport==='udp'?'sshudp':a.transport==='dns'?'sshdns':a.transport==='slowdns'?'sshslowdns':'sshws'):a.proto;
+const TN={ws:'WS',grpc:'gRPC',xhttp:'XHTTP',dns:'VayDNS'};
+// A combination (protocol + transport) is what an account really is: Trojan WS, VLESS gRPC and VLESS XHTTP are different things
+const ck=a=>a.proto==='ssh'?pk(a):a.proto+':'+(a.transport||'ws');
+const cn=a=>a.proto==='ssh'?PM[pk(a)].n:PM[a.proto].n+' '+(TN[a.transport]||'WS');
+const CKO=[...Object.keys(PM).filter(k=>k.startsWith('ssh')),...['vless','vmess','trojan'].flatMap(p=>['ws','grpc','xhttp','dns'].map(m=>p+':'+m))];
+const ckMeta=k=>{if(k.includes(':')){const[p,m]=k.split(':');return{i:PM[p].i,n:PM[p].n+' '+(TN[m]||m),p}}return{i:PM[k].i,n:PM[k].n,p:k}};
 const SIC={ok:'circle-check',off:'circle-minus',bad:'circle-xmark',warn:'triangle-exclamation'};
 const SC={active:'ok',disabled:'off',expired:'bad',limit:'warn'};
 const el=(t,a={},...k)=>{const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(x==='class')e.className=v;else if(x.startsWith('on'))e.addEventListener(x.slice(2),v);else if(v!==false&&v!=null)e.setAttribute(x,v===true?'':v)}for(const c of k.flat()){if(c==null||c===false)continue;e.append(c instanceof Node?c:document.createTextNode(String(c)))}return e};
@@ -127,6 +133,7 @@ const meter=(p,c='')=>{const i=el('i');i.style.width=Math.max(0,Math.min(100,p))
 const liveDot=(on,flow)=>el('span',{class:'dot'+(on?' live':''),title:t(on?(flow===false?'live_idle':'live_on'):'live_off')});
 const connPill=a=>{const L=a.conn_limit;return el('span',{class:'pill ltr '+(a.conn>0?(L&&a.conn>=L?'warn':'ok'):'off')},ic('plug'),a.conn+' / '+(L||'∞'))};
 const badge=p=>el('span',{class:'pb p-'+p},ic(PM[p].i),PM[p].n);
+const badgeOf=a=>el('span',{class:'pb p-'+pk(a)},ic(PM[pk(a)].i),cn(a));
 const sw=(on,f)=>{const b=el('button',{type:'button',class:'sw'+(on?' on':''),role:'switch','aria-checked':String(!!on),onclick:()=>{on=!on;b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));f(on)}},el('i'));return b};
 const pill=(c,l)=>el('span',{class:'pill '+c},l);
 function ask(msg,okLabel,onOk,o={}){
@@ -270,12 +277,13 @@ tile('users','c5',t('d_accounts'),A.length,t('d_active_n',act)+' · '+t('d_conn_
 tile('chart-line','c7',t('d_traffic'),bytes(up+dn),'↑ '+bytes(up)+' · ↓ '+bytes(dn)),
 tile('clock','c8',t('d_uptime'),upt(s.uptime),t('d_load')+' '+s.load.map(x=>x.toFixed(2)).join(' / ')));
 const tot=Math.max(1,up+dn);
-const byp=el('div',{class:'list'},...Object.keys(PM).map(p=>{const l=A.filter(a=>pk(a)===p);const tr=l.reduce((x,a)=>x+a.up+a.down,0);return el('div',{class:'li'},el('div',{class:'li-h'},badge(p),el('b',{},l.length),el('span',{class:'muted'},bytes(tr))),meter(tr/tot*100,'m-'+p))}));
+const present=[...CKO,...[...new Set(A.map(ck))].filter(k=>!CKO.includes(k))].filter(k=>A.some(a=>ck(a)===k));
+const byp=el('div',{class:'list'},...(present.length?present.map(k=>{const l=A.filter(a=>ck(a)===k),m=ckMeta(k);const tr=l.reduce((x,a)=>x+a.up+a.down,0);return el('div',{class:'li'},el('div',{class:'li-h'},el('span',{class:'pb p-'+m.p},ic(m.i),m.n),el('b',{},l.length),el('span',{class:'muted'},bytes(tr))),meter(tot?tr/tot*100:0,'m-'+m.p))}):[el('div',{class:'empty'},t('d_none'))]));
 const top=[...A].sort((a,b)=>b.up+b.down-a.up-a.down).slice(0,5).filter(a=>a.up+a.down>0);
-const topL=el('div',{class:'list'},...(top.length?top.map(a=>el('div',{class:'li'},el('div',{class:'li-h'},badge(pk(a)),el('b',{},a.name),el('span',{class:'muted'},bytes(a.up+a.down))),meter((a.up+a.down)/(top[0].up+top[0].down)*100,'m-'+pk(a)))):[el('div',{class:'empty'},t('d_none'))]));
+const topL=el('div',{class:'list'},...(top.length?top.map(a=>el('div',{class:'li'},el('div',{class:'li-h'},badgeOf(a),el('b',{},a.name),el('span',{class:'muted'},bytes(a.up+a.down))),meter((a.up+a.down)/(top[0].up+top[0].down)*100,'m-'+pk(a)))):[el('div',{class:'empty'},t('d_none'))]));
 const now=Date.now()/1000;
 const exp=A.filter(a=>a.expires&&a.expires>now&&a.expires-now<7*86400).sort((a,b)=>a.expires-b.expires).slice(0,6);
-const expL=el('div',{class:'list'},...(exp.length?exp.map(a=>el('div',{class:'li li-r'},badge(pk(a)),el('b',{},a.name),el('span',{class:'muted'},left(a.expires)))):[el('div',{class:'empty'},t('d_none'))]));
+const expL=el('div',{class:'list'},...(exp.length?exp.map(a=>el('div',{class:'li li-r'},badgeOf(a),el('b',{},a.name),el('span',{class:'muted'},left(a.expires)))):[el('div',{class:'empty'},t('d_none'))]));
 const sv=el('div',{},el('div',{class:'svc'},...Object.entries(s.services).map(([k,v])=>{const z=typeof v==='string'?v:(v?'ok':'warn');return el('span',{class:'pill '+z,title:t('svc_'+z)},ic(SIC[z]),k)})),el('div',{class:'muted sm svc-lg'},t('svc_legend')));
 const rest=[row2,el('div',{class:'grid'},panel('diagram-project',t('d_by_proto'),byp),panel('ranking-star',t('d_top'),topL)),el('div',{class:'grid'},panel('hourglass-half',t('d_expiring'),expL),panel('server',t('d_services'),sv))];
 const v=$('#view');
@@ -286,37 +294,85 @@ function portsTile(P){
 const on=P.filter(p=>p.listening).length,tot=P.filter(p=>p.enabled).length;
 return tile('plug','c6',t('pt_title'),on+' / '+tot,t('pt_sub'),el('div',{class:'ports'},...P.map(p=>el('div',{class:'pt'},el('b',{class:'ltr'},p.port),el('span',{class:'muted'},t('pt_'+p.k)),pill(p.listening?'ok':p.enabled?'bad':'off',t(p.listening?'pt_listen':p.enabled?'pt_closed':'pt_off'))))))
 }
+const AV=['table','cards','list'];
+let ACCV=(()=>{try{const v=localStorage.getItem('accview');return AV.includes(v)?v:'table'}catch(e){return'table'}})();
+const svgEl=(tag,at)=>{const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);return e};
+const counted=a=>a.proto==='ssh'||a.conn_mode==='hwid';
+const accActs=a=>el('div',{class:'acts'},
+el('button',{class:'icon-btn',title:t('a_info'),onclick:()=>infoDlg(a.name)},ic('circle-info')),
+el('button',{class:'icon-btn',title:t('a_edit'),onclick:()=>accDlg(a)},ic('pen-to-square')),
+el('button',{class:'icon-btn',title:a.manual?t('a_enable'):t('a_disable'),onclick:()=>patch(a.name,{manual:!a.manual})},ic(a.manual?'circle-check':'ban')),
+el('button',{class:'icon-btn danger',title:t('a_delete'),onclick:()=>del(a)},ic('trash')));
+const accChips=a=>[NODES.length?el('span',{class:'ac-c'},ic('server'),nodeLabel(a.node||'')):null,a.creator?el('span',{class:'ac-c'},ic('user-shield'),'@'+a.creator):null,a.note?el('span',{class:'ac-c'},ic('note-sticky'),a.note):null].filter(Boolean);
 function accRow(a){
 const used=a.up+a.down;
 const act=a.status==='active';
 const tlsTag=tagOf(a);
 return el('tr',{},
 el('td',{},el('b',{},sti(a),a.name),NODES.length?el('div',{class:'muted sm'},ic('server'),nodeLabel(a.node||'')):null,a.creator?el('div',{class:'muted sm'},ic('user-shield'),'@'+a.creator):null,a.note?el('div',{class:'muted sm'},a.note):null),
-el('td',{},badge(pk(a)),el('div',{class:'muted sm'},tlsTag)),
-el('td',{},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),(a.proto==='ssh'||a.conn_mode==='hwid')?connPill(a):null),act&&a.active?el('div',{class:'muted sm ltr'},spd(a.sp_up,a.sp_down)):null),
+el('td',{},badgeOf(a),el('div',{class:'muted sm'},tlsTag)),
+el('td',{},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),counted(a)?connPill(a):null),act&&a.active?el('div',{class:'muted sm ltr'},spd(a.sp_up,a.sp_down)):null),
 el('td',{class:'usage'},el('div',{class:'ltr'},'↑ '+bytes(a.up)+'  ↓ '+bytes(a.down)),el('div',{class:'muted sm ltr'},bytes(used)+' / '+(a.quota?bytes(a.quota):'∞')),a.quota?meter(used/a.quota*100,used/a.quota>.9?'bad':''):null),
 el('td',{},el('div',{class:'dtv'},dt(a.expires)),el('div',{class:'muted sm'},left(a.expires)),a.monthly?el('div',{class:'muted sm'},ic('rotate'),t('mon_badge')):null),
-el('td',{},el('div',{class:'acts'},
-el('button',{class:'icon-btn',title:t('a_info'),onclick:()=>infoDlg(a.name)},ic('circle-info')),
-el('button',{class:'icon-btn',title:t('a_edit'),onclick:()=>accDlg(a)},ic('pen-to-square')),
-el('button',{class:'icon-btn',title:a.manual?t('a_enable'):t('a_disable'),onclick:()=>patch(a.name,{manual:!a.manual})},ic(a.manual?'circle-check':'ban')),
-el('button',{class:'icon-btn danger',title:t('a_delete'),onclick:()=>del(a)},ic('trash')))))
+el('td',{},accActs(a)))
+}
+// style 2: cards, everything about the account in one place with its buttons
+function accCard(a){
+const used=a.up+a.down,act=a.status==='active',q=a.quota,pc=q?used/q*100:0,ch=accChips(a);
+return el('article',{class:'acard st-'+SC[a.status]},
+el('div',{class:'ac-h'},el('b',{class:'ac-n'},sti(a),a.name),badgeOf(a)),
+el('div',{class:'ac-tag'},tagOf(a)),
+ch.length?el('div',{class:'ac-cs'},ch):null,
+el('div',{class:'ac-body'},
+el('div',{class:'ac-live'},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),counted(a)?connPill(a):null),act&&a.active?el('span',{class:'ac-sp ltr'},spd(a.sp_up,a.sp_down)):null),
+el('div',{class:'ac-us'},el('div',{class:'ac-ud ltr'},el('span',{},'↑ '+bytes(a.up)),el('span',{},'↓ '+bytes(a.down))),q?meter(pc,pc>90?'bad':''):null,el('div',{class:'ac-uq ltr'},bytes(used)+' / '+(q?bytes(q):'∞'))),
+el('div',{class:'ac-ex'},el('span',{},ic('calendar'),el('b',{class:'dtv'},dt(a.expires))),a.expires?el('span',{class:'ac-left'},left(a.expires)):null,a.monthly?el('span',{class:'ac-c'},ic('rotate'),t('mon_badge')):null)),
+accActs(a))
+}
+// style 3: visual list, a usage ring first, then the facts, then the buttons
+function accItem(a){
+const used=a.up+a.down,act=a.status==='active',q=a.quota,pc=q?Math.min(100,used/q*100):0;
+const rc=!q?'inf':pc>90?'bad':pc>70?'warn':'ok';
+const R=20,C=2*Math.PI*R;
+const arc=svgEl('circle',{class:'rg-a',cx:24,cy:24,r:R,'stroke-dasharray':q?C.toFixed(2):'3 5','stroke-dashoffset':q?(C*(1-pc/100)).toFixed(2):0});
+const rg=el('div',{class:'rg '+rc},svgEl('svg',{viewBox:'0 0 48 48'}),el('span',{class:'rg-t'},q?Math.round(pc)+'%':'∞'));
+rg.firstChild.append(svgEl('circle',{class:'rg-b',cx:24,cy:24,r:R}),arc);
+const sl=a.expires?a.expires-Date.now()/1000:null;
+const tc=sl==null?'':sl<=0?'bad':sl<3*86400?'warn':'';
+return el('article',{class:'arow st-'+SC[a.status]},
+rg,
+el('div',{class:'ar-m'},
+el('div',{class:'ar-l1'},el('b',{class:'ar-n'},sti(a),a.name),badgeOf(a)),
+el('div',{class:'ar-l2 ltr'},bytes(used)+' / '+(q?bytes(q):'∞')+'   ↑ '+bytes(a.up)+'  ↓ '+bytes(a.down)),
+el('div',{class:'ar-l3'},
+el('span',{class:'ac-c tm '+tc},ic('hourglass-half'),left(a.expires)),
+el('span',{class:'ac-c'},liveDot(act&&a.active,a.flow),counted(a)?el('span',{class:'ltr'},a.conn+' / '+(a.conn_limit||'∞')):null,act&&a.active?el('span',{class:'ltr'},spd(a.sp_up,a.sp_down)):null),
+el('span',{class:'ac-c'},ic('shield-halved'),tagOf(a)),
+a.monthly?el('span',{class:'ac-c'},ic('rotate'),t('mon_badge')):null,
+...accChips(a))),
+el('div',{class:'ar-s'},accActs(a)))
 }
 function drawRows(){
 const q=F.q.trim().toLowerCase();
-const l=ACC.filter(a=>(!F.p||pk(a)===F.p)&&(!F.s||a.status===F.s)&&(!q||a.name.includes(q)||a.note.toLowerCase().includes(q)));
+const l=ACC.filter(a=>(!F.p||ck(a)===F.p)&&(!F.s||a.status===F.s)&&(!q||a.name.includes(q)||a.note.toLowerCase().includes(q)));
 const r=$('#rows');if(!r)return;
-r.replaceChildren(...(l.length?l.map(accRow):[el('tr',{},el('td',{colspan:6,class:'empty'},t('a_empty')))]));
+if(ACCV==='table')r.replaceChildren(...(l.length?l.map(accRow):[el('tr',{},el('td',{colspan:6,class:'empty'},t('a_empty')))]));
+else r.replaceChildren(...(l.length?l.map(ACCV==='cards'?accCard:accItem):[el('div',{class:'empty'},t('a_empty'))]));
 const c=$('#cnt');if(c)c.textContent=l.length+' / '+ACC.length
 }
 function viewAccounts(){
 const q=el('input',{placeholder:t('a_search'),value:F.q});
-q.addEventListener('input',()=>{F.q=q.value;drawRows()});
-const p=dd([{v:'',l:t('a_all_protos'),i:'layer-group'},...Object.entries(PM).map(([k,v])=>({v:k,l:v.n,i:v.i}))],F.p,v=>{F.p=v;drawRows()});
+const x=el('button',{type:'button',class:'s-x',title:t('a_clear'),hidden:!F.q,onclick:()=>{q.value='';F.q='';x.hidden=true;drawRows();q.focus()}},ic('xmark'));
+q.addEventListener('input',()=>{F.q=q.value;x.hidden=!q.value;drawRows()});
+const present=[...new Set(ACC.map(ck))];
+const keys=[...CKO,...present.filter(k=>!CKO.includes(k))].filter(k=>present.includes(k)||k===F.p);
+const p=dd([{v:'',l:t('a_all_protos'),i:'layer-group'},...keys.map(k=>{const m=ckMeta(k);return{v:k,l:m.n+' ('+ACC.filter(a=>ck(a)===k).length+')',i:m.i}})],F.p,v=>{F.p=v;drawRows()},190);
 const s=dd([{v:'',l:t('a_all_status'),i:'filter'},...Object.keys(SC).map(k=>({v:k,l:t('st_'+k)}))],F.s,v=>{F.s=v;drawRows()});
-const tb=el('div',{class:'toolbar'},el('div',{class:'search'},ic('magnifying-glass'),q),p,s,el('span',{class:'muted',id:'cnt'}),btn(t('a_add'),'plus',()=>accDlg(),'pri'));
-const th=['c_name','c_proto','c_live','c_usage','c_expiry','c_actions'].map(k=>el('th',{},t(k)));
-$('#view').replaceChildren(tb,el('div',{class:'wrap'},el('table',{},el('thead',{},el('tr',{},th)),el('tbody',{id:'rows'}))));
+const bar=el('div',{class:'accbar'},el('div',{class:'ab-top'},el('div',{class:'search'},ic('magnifying-glass'),q,x),btn(t('a_add'),'plus',()=>accDlg(),'pri add')),el('div',{class:'ab-flt'},p,s,el('span',{class:'ab-cnt',id:'cnt'})));
+let body;
+if(ACCV==='table'){const th=['c_name','c_proto','c_live','c_usage','c_expiry','c_actions'].map(k=>el('th',{},t(k)));body=el('div',{class:'wrap'},el('table',{},el('thead',{},el('tr',{},th)),el('tbody',{id:'rows'})))}
+else body=el('div',{class:ACCV==='cards'?'acc-grid':'acc-list',id:'rows'});
+$('#view').replaceChildren(bar,body);
 drawRows()
 }
 async function patch(n,b,msg){
@@ -333,7 +389,7 @@ const it={};r.items.forEach(i=>{it[i.k]=i.value});
 const v2=r.proto!=='ssh',up=r.proto.toUpperCase(),sec=it.pass||it.uuid||'';
 const dd=ts=>fmtD(W(ts*1000));
 const days=r.expires?Math.max(0,Math.ceil((r.expires-Date.now()/1000)/86400)):0;
-const o=[bar,(PM[pk(r)]||{n:up}).n,bar];
+const o=[bar,cn(r),bar];
 if(!v2)o.push(row('Username',n),row('Password',sec));else o.push(row('Name',n),row(r.proto==='trojan'?'Password':'UUID',sec));
 o.push(row('Data Limit',r.quota?+(r.quota/GB).toFixed(2)+' GB':'Unlimited'));
 if(!v2)o.push(row('Device Limit',r.conn_limit?r.conn_limit+' Devices':'Unlimited'));
@@ -370,7 +426,7 @@ try{
 const r=await api('GET','/api/accounts/'+n+'/info');
 const used=r.up+r.down;
 const head=el('div',{class:'info-h'},
-el('div',{class:'row'},badge(pk(r)),pill(SC[r.status],t('st_'+r.status))),
+el('div',{class:'row'},badgeOf(r),pill(SC[r.status],t('st_'+r.status))),
 el('div',{class:'kv'},el('span',{},ic('wifi'),t('c_live')),el('span',{class:'live-row'},liveDot(r.active,r.flow),t(r.active?(r.flow?'live_on':'live_idle'):'live_off'))),
 (r.proto==='ssh'||r.conn_mode==='hwid')?el('div',{class:'kv'},el('span',{},ic('plug'),t('c_conn')),el('b',{class:'ltr'},r.conn+' / '+(r.conn_limit||'∞'))):null,
 r.proto==='ssh'&&r.conn_x?el('div',{class:'muted sm ltr'},t('cm_detail',r.conn_x.sessions,r.conn_x.ips,r.conn_x.active)+(r.conn_x.hwid!=null?' · HWID '+r.conn_x.hwid:'')):null,
@@ -800,6 +856,7 @@ appearance:()=>sec('palette',t('s_appearance'),el('div',{class:'form cols one'},
 themeBox,
 field(t('s_language'),seg([{v:'en',l:'English',i:'language'},{v:'ar',l:'العربية',i:'language'}],LANG,setLang)),
 field(t('s_speed'),seg([{v:'bytes',l:t('spu_bytes')},{v:'bits',l:t('spu_bits')}],SPU,v=>{setSpu(v);toast(t('done'))}),t('s_speed_hint')),
+field(t('s_accview'),seg([{v:'table',l:t('av_table'),i:'table'},{v:'cards',l:t('av_cards'),i:'table-cells-large'},{v:'list',l:t('av_list'),i:'list'}],ACCV,v=>{ACCV=v;try{localStorage.setItem('accview',v)}catch(e){}toast(t('done'))}),t('s_accview_hint')),
 field(t('s_view'),seg([{v:'mobile',l:t('view_mobile'),i:'mobile-screen'},{v:'desktop',l:t('view_desktop'),i:'desktop'}],vw,v=>{try{localStorage.setItem('view',v)}catch(e){}location.reload()}),t('s_view_hint')),
 field(t('s_conn_mode'),seg([{v:'sessions',l:t('cm_sessions'),i:'plug'},{v:'ips',l:t('cm_ips'),i:'network-wired'},{v:'active',l:t('cm_active'),i:'bolt'},{v:'hwid',l:t('cm_hwid'),i:'fingerprint'}],s.conn_mode||'ips',async v=>{try{await api('POST','/api/settings',{conn_mode:v});s.conn_mode=v;toast(t('done'))}catch(e){terr(e)}}),t('s_conn_mode_hint')),
 el('div',{class:'row'},btn(t('hw_btn'),'circle-question',hwHelp)),
