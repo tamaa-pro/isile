@@ -867,7 +867,7 @@ PUB_GROUPS=(("state",("name","status","conn")),("time",("left","expires","create
 PUB_FIELDS=tuple(f for g in PUB_GROUPS for f in g[1])
 PUB_STYLES=("classic","sections","visual")
 def pub_style():
-    v=get("public_style","sections")
+    v=get("public_style","visual")
     return v if v in PUB_STYLES else "sections"
 def pub_hidden():
     return {f for f in get("public_hide","").split(",") if f in PUB_FIELDS}

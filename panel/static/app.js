@@ -159,7 +159,11 @@ setTimeout(loop,2500)
 };
 setTimeout(loop,3000)
 }
-function spark(v,cls,max){const svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox','0 0 100 32');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','spark '+cls);if(v.length<2)return svg;const mx=max||Math.max(...v,1e-9);const pts=v.map((y,i)=>(i/(v.length-1)*100).toFixed(1)+','+(30-(Math.min(y,mx)/mx)*26).toFixed(1)).join(' ');const a=document.createElementNS(NS,'polygon');a.setAttribute('points','0,32 '+pts+' 100,32');a.setAttribute('class','sa');const l=document.createElementNS(NS,'polyline');l.setAttribute('points',pts);l.setAttribute('class','sl');svg.append(a,l);return svg}
+let SPK=0;
+function curve(P){let d='M'+P[0][0].toFixed(1)+','+P[0][1].toFixed(1);for(let i=0;i<P.length-1;i++){const p0=P[i-1]||P[i],p1=P[i],p2=P[i+1],p3=P[i+2]||p2;const c=y=>Math.max(2,Math.min(30,y));d+=' C'+(p1[0]+(p2[0]-p0[0])/6).toFixed(1)+','+c(p1[1]+(p2[1]-p0[1])/6).toFixed(1)+' '+(p2[0]-(p3[0]-p1[0])/6).toFixed(1)+','+c(p2[1]-(p3[1]-p1[1])/6).toFixed(1)+' '+p2[0].toFixed(1)+','+p2[1].toFixed(1)}return d}
+function spark(v,cls,max,v2){const svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox','0 0 100 32');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','spark '+cls);if(v.length<2)return svg;const mx=max||Math.max(...v,...(v2||[]),1e-9);const pts=a=>a.map((y,i)=>[i/(a.length-1)*100,30-(Math.min(y,mx)/mx)*26]);const P=pts(v);const id='sg'+(++SPK);
+const df=document.createElementNS(NS,'defs');df.innerHTML='<linearGradient id="'+id+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".38"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient>';
+const line=curve(P);const a=document.createElementNS(NS,'path');a.setAttribute('d',line+' L100,32 L0,32 Z');a.setAttribute('fill','url(#'+id+')');a.setAttribute('class','sa');const l=document.createElementNS(NS,'path');l.setAttribute('d',line);l.setAttribute('class','sl');if(v2&&v2.length>1){const l2=document.createElementNS(NS,'path');l2.setAttribute('d',curve(pts(v2)));l2.setAttribute('class','sl sl2');svg.append(df,l2,a,l)}else svg.append(df,a,l);return svg}
 const tile=(icon,col,title,value,sub,extra)=>el('div',{class:'tile'},el('div',{class:'tile-h'},el('span',{class:'ico '+col},ic(icon)),el('span',{class:'tile-t'},title)),el('div',{class:'tile-v'},value),sub?el('div',{class:'muted tile-s'},sub):null,extra);
 const panel=(icon,title,...k)=>el('section',{class:'panel'},el('h3',{class:'panel-h'},ic(icon),title),...k);
 const sec=(icon,title,...k)=>el('section',{class:'sec'},el('h3',{class:'sec-h'},ic(icon),title),...k);
@@ -269,7 +273,7 @@ const row1=el('div',{class:'grid'},
 tile('microchip','c1',t('d_cpu'),s.cpu.toFixed(1)+'%',t('d_cores',s.cores)+' · '+t('d_load')+' '+s.load[0].toFixed(2),[spark(H.cpu,'s1',100),coresGrid(s)]),
 tile('memory','c2',t('d_ram'),ramP.toFixed(1)+'%',bytes(s.mem_used)+' / '+bytes(s.mem_total),spark(H.ram,'s2',100)),
 tile('hard-drive','c3',t('d_disk'),diskP.toFixed(1)+'%',bytes(s.disk_used)+' / '+bytes(s.disk_total),meter(diskP,diskP>90?'bad':'')),
-tile('network-wired','c4',t('d_net'),el('span',{class:'ltr'},'↓ '+speed(rx)),'↑ '+speed(tx),spark(H.rx,'s4')),
+tile('network-wired','c4',t('d_net'),el('span',{class:'ltr'},'↓ '+speed(rx)),'↑ '+speed(tx),spark(H.rx,'s4',0,H.tx)),
 portsTile(s.ports||[]));
 const trf=trafficTile(s);
 const row2=el('div',{class:'grid'},
@@ -295,7 +299,9 @@ const on=P.filter(p=>p.listening).length,tot=P.filter(p=>p.enabled).length;
 return tile('plug','c6',t('pt_title'),on+' / '+tot,t('pt_sub'),el('div',{class:'ports'},...P.map(p=>el('div',{class:'pt'},el('b',{class:'ltr'},p.port),el('span',{class:'muted'},t('pt_'+p.k)),pill(p.listening?'ok':p.enabled?'bad':'off',t(p.listening?'pt_listen':p.enabled?'pt_closed':'pt_off'))))))
 }
 const AV=['table','cards','list'];
-let ACCV=(()=>{try{const v=localStorage.getItem('accview');return AV.includes(v)?v:'table'}catch(e){return'table'}})();
+let ACCV=(()=>{try{const v=localStorage.getItem('accview');return AV.includes(v)?v:'list'}catch(e){return'list'}})();
+// remaining time: every number+unit pair is its own isolated piece, so Arabic keeps 6 يوم 22 س 57 د in order
+const leftEl=ts=>el('span',{class:'lt'},leftParts(ts).map(x=>el('bdi',{},x)));
 const svgEl=(tag,at)=>{const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);return e};
 const counted=a=>a.proto==='ssh'||a.conn_mode==='hwid';
 const accActs=a=>el('div',{class:'acts'},
@@ -313,7 +319,7 @@ el('td',{},el('b',{},sti(a),a.name),NODES.length?el('div',{class:'muted sm'},ic(
 el('td',{},badgeOf(a),el('div',{class:'muted sm'},tlsTag)),
 el('td',{},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),counted(a)?connPill(a):null),act&&a.active?el('div',{class:'muted sm ltr'},spd(a.sp_up,a.sp_down)):null),
 el('td',{class:'usage'},el('div',{class:'ltr'},'↑ '+bytes(a.up)+'  ↓ '+bytes(a.down)),el('div',{class:'muted sm ltr'},bytes(used)+' / '+(a.quota?bytes(a.quota):'∞')),a.quota?meter(used/a.quota*100,used/a.quota>.9?'bad':''):null),
-el('td',{},el('div',{class:'dtv'},dt(a.expires)),el('div',{class:'muted sm'},left(a.expires)),a.monthly?el('div',{class:'muted sm'},ic('rotate'),t('mon_badge')):null),
+el('td',{},el('div',{class:'dtv'},dt(a.expires)),el('div',{class:'muted sm'},leftEl(a.expires)),a.monthly?el('div',{class:'muted sm'},ic('rotate'),t('mon_badge')):null),
 el('td',{},accActs(a)))
 }
 // style 2: cards, everything about the account in one place with its buttons
@@ -325,8 +331,8 @@ el('div',{class:'ac-tag'},tagOf(a)),
 ch.length?el('div',{class:'ac-cs'},ch):null,
 el('div',{class:'ac-body'},
 el('div',{class:'ac-live'},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),counted(a)?connPill(a):null),act&&a.active?el('span',{class:'ac-sp ltr'},spd(a.sp_up,a.sp_down)):null),
-el('div',{class:'ac-us'},el('div',{class:'ac-ud ltr'},el('span',{},'↑ '+bytes(a.up)),el('span',{},'↓ '+bytes(a.down))),q?meter(pc,pc>90?'bad':''):null,el('div',{class:'ac-uq ltr'},bytes(used)+' / '+(q?bytes(q):'∞'))),
-el('div',{class:'ac-ex'},el('span',{},ic('calendar'),el('b',{class:'dtv'},dt(a.expires))),a.expires?el('span',{class:'ac-left'},left(a.expires)):null,a.monthly?el('span',{class:'ac-c'},ic('rotate'),t('mon_badge')):null)),
+el('div',{class:'ac-us'},el('div',{class:'ac-ud'},el('bdi',{},'↑ '+bytes(a.up)),el('bdi',{},'↓ '+bytes(a.down))),q?meter(pc,pc>90?'bad':''):null,el('div',{class:'ac-uq'},el('bdi',{},bytes(used)+' / '+(q?bytes(q):'∞')))),
+el('div',{class:'ac-ex'},el('span',{},ic('calendar'),el('b',{class:'dtv'},dt(a.expires))),a.expires?el('span',{class:'ac-left'},leftEl(a.expires)):null,a.monthly?el('span',{class:'ac-c'},ic('rotate'),t('mon_badge')):null)),
 accActs(a))
 }
 // style 3: visual list, a usage ring first, then the facts, then the buttons
@@ -343,9 +349,9 @@ return el('article',{class:'arow st-'+SC[a.status]},
 rg,
 el('div',{class:'ar-m'},
 el('div',{class:'ar-l1'},el('b',{class:'ar-n'},sti(a),a.name),badgeOf(a)),
-el('div',{class:'ar-l2 ltr'},bytes(used)+' / '+(q?bytes(q):'∞')+'   ↑ '+bytes(a.up)+'  ↓ '+bytes(a.down)),
+el('div',{class:'ar-l2'},el('bdi',{},bytes(used)+' / '+(q?bytes(q):'∞')),el('bdi',{},'↑ '+bytes(a.up)+'   ↓ '+bytes(a.down))),
 el('div',{class:'ar-l3'},
-el('span',{class:'ac-c tm '+tc},ic('hourglass-half'),left(a.expires)),
+el('span',{class:'ac-c tm '+tc},ic('hourglass-half'),leftEl(a.expires)),
 el('span',{class:'ac-c'},liveDot(act&&a.active,a.flow),counted(a)?el('span',{class:'ltr'},a.conn+' / '+(a.conn_limit||'∞')):null,act&&a.active?el('span',{class:'ltr'},spd(a.sp_up,a.sp_down)):null),
 el('span',{class:'ac-c'},ic('shield-halved'),tagOf(a)),
 a.monthly?el('span',{class:'ac-c'},ic('rotate'),t('mon_badge')):null,
@@ -887,7 +893,7 @@ const rsw=sw(s.public_restrict!==false,async on=>{try{await api('POST','/api/set
 return sec('eye',t('pg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('pg_desc')),
 seg([{v:'on',l:t('pg_on'),i:'eye'},{v:'off',l:t('pg_off'),i:'eye-slash'}],s.public_page?'on':'off',async v=>{try{await api('POST','/api/settings',{public_page:v==='on'});toast(t('pg_saved'))}catch(e){terr(e)}}),
 el('div',{class:'f'},el('div',{class:'pf-row'},ddb,el('div',{class:'pf-rs',title:t('ps_restrict')},el('span',{class:'sm'},t('ps_restrict')),rsw)),list,el('small',{class:'muted'},t('ps_restrict_hint'))),
-el('div',{class:'f'},el('span',{},t('ps_style')),seg([{v:'classic',l:t('ps_st_classic'),i:'id-card'},{v:'sections',l:t('ps_st_sections'),i:'table-list'},{v:'visual',l:t('ps_st_visual'),i:'chart-pie'}],s.public_style||'sections',async v=>{try{await api('POST','/api/settings',{public_style:v});s.public_style=v;toast(t('pg_saved'))}catch(e){terr(e)}})),
+el('div',{class:'f'},el('span',{},t('ps_style')),seg([{v:'classic',l:t('ps_st_classic'),i:'id-card'},{v:'sections',l:t('ps_st_sections'),i:'table-list'},{v:'visual',l:t('ps_st_visual'),i:'chart-pie'}],s.public_style||'visual',async v=>{try{await api('POST','/api/settings',{public_style:v});s.public_style=v;toast(t('pg_saved'))}catch(e){terr(e)}})),
 el('div',{class:'f'},el('span',{},t('pg_token')),seg([{v:'name',l:t('pg_tok_name'),i:'user'},{v:'token',l:t('pg_tok_rand'),i:'key'}],s.public_token?'token':'name',async v=>{try{await api('POST','/api/settings',{public_token:v==='token'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('small',{class:'muted'},t('pg_token_hint')))))},
 bot:()=>typeof botCard==='function'?botCard():null,
 api:()=>typeof apiCard==='function'?apiCard():null,

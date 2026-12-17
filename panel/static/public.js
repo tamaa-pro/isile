@@ -15,7 +15,7 @@ const clock=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.f
 const hms=s=>{s=Math.max(0,Math.floor(s));return p2d(Math.floor(s%86400/3600))+':'+p2d(Math.floor(s%3600/60))+':'+p2d(s%60)};
 const span=s=>{s=Math.max(0,Math.floor(s));if(s<60)return t('pg_s',s);if(s<3600)return t('m_short',Math.floor(s/60));if(s<86400)return t('h_short',Math.floor(s/3600));return t('d_short',Math.floor(s/86400))};
 const locInfo=cc=>{if(!/^[A-Z]{2}$/.test(cc||''))return null;let n=cc;try{n=new Intl.DisplayNames([LANG],{type:'region'}).of(cc)||cc}catch(e){}return String.fromCodePoint(...[...cc].map(c=>127397+c.charCodeAt(0)))+' '+n};
-const tag=(c,x)=>el('span',{class:'pg-tag '+c},x);
+const tag=(c,x)=>el('span',{class:'pg-tag '+c},c==='info'?el('i',{class:'pdot'}):null,x);
 
 let D=null,F=new Set(),NF=false,OFF=false,OKAT=0,ENDAT=null;
 const HIST={d:[],u:[]};
@@ -82,7 +82,7 @@ has('left')&&vp!==null?meter(vp,vp<10?'bad':''):null,
 has('expires')?row(t('c_expiry'),dt(a.expires),'dtv'):null,
 has('created')?row(t('c_created'),dt(a.created),'dtv'):null));
 if(['used','limit','remaining','percent','updown','speed'].some(has))kids.push(box(t('pg_data'),
-has('used')?el('div',{class:'pg-big'},bytes(used)):null,
+has('used')?el('div',{class:'pg-big'},el('bdi',{},bytes(used))):null,
 has('used')?el('div',{class:'pg-cap'},t('pg_used')):null,
 has('percent')&&a.pct>=0?meter(a.pct,a.pct>90?'bad':''):null,
 has('limit')?row(t('pg_limit'),a.quota?bytes(a.quota):t('unlimited')):null,
@@ -111,10 +111,19 @@ const R=52,C=2*Math.PI*R,v=Math.max(0,Math.min(100,p));
 const arc=sv('circle',{class:'ar '+cls,cx:60,cy:60,r:R,'stroke-dasharray':C.toFixed(2),'stroke-dashoffset':(C*(1-v/100)).toFixed(2)});
 return el('div',{class:'vz-ring'},sv('svg',{viewBox:'0 0 120 120'},sv('circle',{class:'tr',cx:60,cy:60,r:R}),arc),el('div',{class:'vz-mid'},el('b',{style:String(main).length>6?'font-size:17px':null},main),sub?el('small',{},sub):null))}
 function spark(){
-const W=200,H=54,n=Math.max(HIST.d.length,2);
+const W=200,H=64,top=8,bot=6;
 const mx=Math.max(1,...HIST.d,...HIST.u);
-const pts=arr=>{const a=arr.length?arr:[0,0];return a.map((v,i)=>(i/(Math.max(a.length-1,1))*W).toFixed(1)+','+(H-3-v/mx*(H-8)).toFixed(1)).join(' ')};
-return sv('svg',{class:'vz-spark',viewBox:'0 0 '+W+' '+H,preserveAspectRatio:'none'},sv('polyline',{class:'d',points:pts(HIST.d),'vector-effect':'non-scaling-stroke'}),sv('polyline',{class:'u',points:pts(HIST.u),'vector-effect':'non-scaling-stroke'}))}
+const P=arr=>{const a=arr.length>1?arr:[0,0];return a.map((v,i)=>[i/(a.length-1)*W,H-bot-v/mx*(H-top-bot)])};
+const path=pts=>{let d='M'+pts[0][0].toFixed(1)+','+pts[0][1].toFixed(1);for(let i=0;i<pts.length-1;i++){const p0=pts[i-1]||pts[i],p1=pts[i],p2=pts[i+1],p3=pts[i+2]||p2;const c=y=>Math.max(top-2,Math.min(H-bot,y));d+=' C'+(p1[0]+(p2[0]-p0[0])/6).toFixed(1)+','+c(p1[1]+(p2[1]-p0[1])/6).toFixed(1)+' '+(p2[0]-(p3[0]-p1[0])/6).toFixed(1)+','+c(p2[1]-(p3[1]-p1[1])/6).toFixed(1)+' '+p2[0].toFixed(1)+','+p2[1].toFixed(1)}return d};
+const grad=(id,col)=>sv('linearGradient',{id,x1:0,y1:0,x2:0,y2:1},sv('stop',{offset:0,'stop-color':col,'stop-opacity':.35}),sv('stop',{offset:1,'stop-color':col,'stop-opacity':0}));
+const pd=P(HIST.d),pu=P(HIST.u),ld=path(pd),lu=path(pu);
+const ne={'vector-effect':'non-scaling-stroke'};
+return sv('svg',{class:'vz-spark',viewBox:'0 0 '+W+' '+H,preserveAspectRatio:'none'},
+sv('defs',{},grad('vzgd','#22c55e'),grad('vzgu','#f59e0b')),
+sv('line',{class:'gl',x1:0,x2:W,y1:top,y2:top,...ne}),sv('line',{class:'gl',x1:0,x2:W,y1:(top+H-bot)/2,y2:(top+H-bot)/2,...ne}),sv('line',{class:'gl',x1:0,x2:W,y1:H-bot,y2:H-bot,...ne}),
+sv('path',{d:ld+' L'+W+','+(H-bot)+' L0,'+(H-bot)+' Z',fill:'url(#vzgd)'}),
+sv('path',{d:lu+' L'+W+','+(H-bot)+' L0,'+(H-bot)+' Z',fill:'url(#vzgu)'}),
+sv('path',{class:'d',d:ld,...ne}),sv('path',{class:'u',d:lu,...ne}))}
 function drawVisual(a){
 const K=a.protocol?pk(a.protocol):null,pm=K&&(PM[K]||{i:'shield-halved',n:a.protocol.proto});
 const used=usedOf(a),vp=vpct(),nowS=D.now+(Date.now()-OKAT)/1000;
@@ -126,7 +135,7 @@ kids.push(el('div',{class:'vz-card'},el('div',{class:'vz-hero'},el('span',{class
 // rings
 const grid=[];
 if(has('left')){
-const unl=a.left==null,cls=unl?'ok':vp<10?'bad':vp<30?'warn':'';
+const unl=a.left==null,cls=unl?'ok':vp<10?'bad':vp<30?'warn':'ok';
 const l=leftNow(),d=unl?0:Math.floor(l/86400);
 grid.push(el('div',{class:'vz-card'},el('div',{class:'vz-ttl'},ic('hourglass-half'),t('pg_time')),
 ring(unl?100:vp,cls,unl?'∞':d>0?String(d):hms(l),unl?t('pg_noexp'):d>0?t('d_short','').trim():t('c_left')),
@@ -135,7 +144,7 @@ if(has('used')||has('percent')||has('limit')||has('remaining')){
 const lim=has('limit')||has('percent')||has('remaining');
 const pc=has('percent')&&a.pct>=0?a.pct:null;
 const unl=has('limit')?!a.quota:(pc==null&&has('remaining')?a.rem<0:pc==null);
-const cls=pc==null?'ok':pc>90?'bad':pc>70?'warn':'';
+const cls=pc==null?'ok':pc>90?'bad':pc>70?'warn':'ok';
 const mid=pc!=null?pc.toFixed(0)+'%':has('used')?bytes(used):'∞';
 const sub=has('used')&&pc!=null?bytes(used):has('remaining')&&a.rem>=0?t('pg_rem')+' '+bytes(a.rem):unl?t('unlimited'):null;
 grid.push(el('div',{class:'vz-card'},el('div',{class:'vz-ttl'},ic('chart-pie'),t('pg_data')),
@@ -145,15 +154,15 @@ has('remaining')&&a.rem>=0&&has('used')?el('div',{class:'vz-sub'},t('pg_rem')+':
 if(grid.length)kids.push(el('div',{class:'vz-grid'},grid));
 // speed
 if(has('speed'))kids.push(el('div',{class:'vz-card'},el('div',{class:'vz-ttl'},ic('gauge-high'),t('p_speed')),
-el('div',{class:'vz-sp'},el('div',{class:'d'},el('small',{},'↓ '+t('p_down')),el('b',{},speed(a.sp_down))),el('div',{class:'u'},el('small',{},'↑ '+t('p_up')),el('b',{},speed(a.sp_up)))),spark()));
+el('div',{class:'vz-sp'},el('div',{class:'d'},el('small',{},'↓ '+t('p_down')),el('b',{},el('bdi',{},speed(a.sp_down)))),el('div',{class:'u'},el('small',{},'↑ '+t('p_up')),el('b',{},el('bdi',{},speed(a.sp_up))))),spark()));
 // traffic split
 if(has('updown')){const tot=(a.down||0)+(a.up||0),dp=tot?a.down/tot*100:50;const i1=el('i',{class:'d'}),i2=el('i',{class:'u'});i1.style.width=dp+'%';i2.style.width=(100-dp)+'%';
-kids.push(el('div',{class:'vz-card'},el('div',{class:'vz-ttl'},ic('arrows-up-down'),t('pf_updown')),el('div',{class:'vz-split'},tot?[i1,i2]:null),el('div',{class:'vz-legend'},el('span',{},'↓ '+bytes(a.down)),el('span',{},'↑ '+bytes(a.up)))))}
+kids.push(el('div',{class:'vz-card'},el('div',{class:'vz-ttl'},ic('arrows-up-down'),t('pf_updown')),el('div',{class:'vz-split'},tot?[i1,i2]:null),el('div',{class:'vz-legend'},el('span',{class:'d'},el('bdi',{},'↓ '+bytes(a.down))),el('span',{class:'u'},el('bdi',{},'↑ '+bytes(a.up))))))}
 // devices
 if(has('dev_limit')||has('dev_active')){const lim=a.conn_limit||0,n=a.conn||0;
 let slots=null;if(a.counted&&has('dev_limit')&&lim>0&&lim<=24){slots=el('div',{class:'vz-slots'},Array.from({length:lim},(_,i)=>el('i',{class:i<n?'on':''})))}
 kids.push(el('div',{class:'vz-card'},el('div',{class:'vz-ttl'},ic('mobile-screen'),t('pg_devices')),
-el('div',{class:'vz-big'},!a.counted?'—':(has('dev_active')?String(n):'')+(has('dev_active')&&has('dev_limit')?' / ':'')+(has('dev_limit')?(lim||'∞'):'')),
+el('div',{class:'vz-big'},el('bdi',{},!a.counted?'—':(has('dev_active')?String(n):'')+(has('dev_active')&&has('dev_limit')?' / ':'')+(has('dev_limit')?(lim||'∞'):''))),
 slots,el('div',{class:'vz-sub'},(has('dev_active')?t('pg_activec'):'')+(has('dev_active')&&has('dev_limit')?' · ':'')+(has('dev_limit')?t('pg_devlimit'):''))))}
 // timeline
 if(has('created')||has('expires')){const tl=[];
@@ -165,7 +174,7 @@ return el('main',{class:'pg'},kids)}
 function draw(){
 document.title=(D&&D.name)||'VPN';
 const root=$('#root');
-const st=D?D.style:'sections';
+const st=D?D.style:'visual';
 document.body.classList.toggle('center',st==='classic'||NF||!D);
 if(NF){root.replaceChildren(el('div',{class:'pubwrap'},el('div',{class:'pub pub-nf'},ic('circle-exclamation'),el('div',{},t('p_not_found')))));return}
 if(!D){root.replaceChildren(el('div',{class:'pubwrap'},el('div',{class:'pub pub-nf'},ic('spinner','fa-spin'))));return}

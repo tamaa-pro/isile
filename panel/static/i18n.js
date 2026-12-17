@@ -91,7 +91,8 @@ const fmtT=d=>{const h=d.getUTCHours();return p2(h%12||12)+':'+p2(d.getUTCMinute
 const fmtDT=d=>fmtD(d)+' - '+fmtT(d);
 const dt=ts=>ts?fmtDT(W(ts*1000)):t('unlimited');
 const dtd=ts=>ts?fmtD(W(ts*1000)):'-';
-const left=ts=>{if(!ts)return t('unlimited');const s=ts-Date.now()/1000;if(s<=0)return t('ended');const tm=Math.ceil(s/60),d=Math.floor(tm/1440),h=Math.floor(tm%1440/60),m=tm%60;return[d?t('d_short',d):'',d||h?t('h_short',h):'',t('m_short',m)].filter(Boolean).join(' ')};
+const leftParts=ts=>{if(!ts)return[t('unlimited')];const s=ts-Date.now()/1000;if(s<=0)return[t('ended')];const tm=Math.ceil(s/60),d=Math.floor(tm/1440),h=Math.floor(tm%1440/60),m=tm%60;return[d?t('d_short',d):'',d||h?t('h_short',h):'',t('m_short',m)].filter(Boolean)};
+const left=ts=>leftParts(ts).join(' ');
 
 let SPU='bytes';try{SPU=localStorage.getItem('spu')==='bits'?'bits':'bytes'}catch(e){}
 const setSpu=v=>{SPU=v==='bits'?'bits':'bytes';try{localStorage.setItem('spu',SPU)}catch(e){}};
