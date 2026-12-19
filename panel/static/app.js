@@ -934,7 +934,7 @@ localStorage.setItem('lang',v);
 const d=document.documentElement;d.lang=v;d.dir=v==='ar'?'rtl':'ltr';LANG=v;
 shell();route()
 }
-const NAV=[['dashboard','gauge-high'],['accounts','users'],['nodes','server'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['system','gears']];
+const NAV=[['dashboard','gauge-high'],['accounts','users'],['nodes','server'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['applink','mobile-screen-button'],['system','gears']];
 const pageHead=p=>el('div',{class:'pg-h'},el('span',{class:'ico c1'},ic((NAV.find(x=>x&&x[0]===p)||[0,'gear'])[1])),el('h2',{},t('nav_'+p)));
 const VIEWS={
 dashboard:async()=>{await Promise.all([loadStats(),loadAcc()]);drawDash()},
@@ -945,6 +945,7 @@ protocols:()=>viewSettings('protocols'),
 nodes:()=>viewNodes(),
 bot:()=>viewSettings('bot'),
 api:()=>viewSettings('api'),
+applink:()=>viewApplink(),
 system:()=>viewSettings('system')
 };
 const menuBtn=$('#menuBtn'),sideEl=$('#side');

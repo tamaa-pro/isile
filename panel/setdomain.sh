@@ -30,6 +30,7 @@ add_header Content-Security-Policy "default-src 'self'; style-src 'self'; script
 location = /login { limit_req zone=vpnlogin burst=10 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
 location ^~ /api/public/ { limit_req zone=vpnlogin burst=30 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
 location ^~ /api/hwid { limit_req zone=vpnlogin burst=60 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
+location ^~ /app/v1/ { limit_req zone=vpnapp burst=200 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
 location / { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
 EOT
 }
@@ -89,6 +90,7 @@ if [ -f /etc/nginx/conf.d/vpnpanel.conf ]; then cp -f /etc/nginx/conf.d/vpnpanel
 {
 cat <<EOT
 limit_req_zone \$binary_remote_addr zone=vpnlogin:10m rate=5r/s;
+limit_req_zone \$binary_remote_addr zone=vpnapp:10m rate=40r/s;
 limit_req_zone \$binary_remote_addr zone=vpnws:10m rate=20r/s;
 limit_conn_zone \$binary_remote_addr zone=vpnconn:10m;
 EOT

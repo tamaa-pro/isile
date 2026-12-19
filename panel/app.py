@@ -10,6 +10,7 @@ import sshconn
 import apisub
 import tgbot
 import nodes
+import applink
 BASE=os.path.dirname(os.path.abspath(__file__))
 APPDIR=os.path.dirname(BASE)
 DATA="/var/lib/vpnpanel"
@@ -195,6 +196,7 @@ def puts(d):
     c.commit()
     c.close()
     apisub.init_tables()
+    applink.init_tables()
 def host():
     return get("domain","") or get("server_ip","")
 def tls_on():
@@ -3177,6 +3179,7 @@ def public_page(name):
 apisub.setup(globals())
 tgbot.setup(globals())
 nodes.setup(globals())
+applink.setup(globals())
 def main():
     cmd=sys.argv[1] if len(sys.argv)>1 else "serve"
     init_db()
@@ -3200,6 +3203,10 @@ def main():
             put("admin_hash",generate_password_hash(os.environ["VPN_ADMIN_PASS"]))
         if os.environ.get("VPN_ADMIN_USER") or os.environ.get("VPN_ADMIN_PASS"):
             rotate_sessions()
+        return
+    if cmd=="applink-off":
+        put("applink_on","0")
+        audit("applink-disabled-terminal")
         return
     if cmd=="rm2fa":
         c=db()
@@ -3297,6 +3304,6 @@ def main():
     else:
         tgbot.start()
     from waitress import serve
-    serve(app,host="127.0.0.1",port=8000,threads=8)
+    serve(app,host="127.0.0.1",port=8000,threads=16)
 if __name__=="__main__":
     main()
