@@ -398,13 +398,16 @@ def op_term(op,p,app,k):
         return {"ok":1}
     return {"e":"bad_op"}
 # ---------------------------------------------------------------- api proxy
+# The app may reach only these areas of the panel's API (an allow-list, so a route added in the future is closed to the app until it is listed here).
+ALLOW_AREA=("stats","settings","logs","domain","system","components","vaydns","slowdns","accounts","apicfg","tgbot","nodes")
 def op_api(p):
     m=str(p.get("m","GET")).upper()
     path=str(p.get("p",""))
     if m not in ("GET","POST","PATCH","PUT","DELETE") or not path.startswith("/api/") or len(path)>400 or ".." in path:
         return {"e":"bad_values"}
     only=path.split("?",1)[0]
-    if any(only==x or only.startswith(x+"/") for x in DENY_PREFIX):
+    parts=only.split("/")
+    if len(parts)<3 or parts[2] not in ALLOW_AREA or any(only==x or only.startswith(x+"/") for x in DENY_PREFIX):
         return {"e":"forbidden"}
     try:
         ep,args=A.app.url_map.bind("localhost").match(only,method=m)
@@ -415,6 +418,8 @@ def op_api(p):
     if f is None:
         return {"e":"forbidden"}
     body=p.get("b")
+    if m!="GET":
+        A.audit("applink-api","%s %s"%(m,only[:120]))   # every change made from the app leaves a trace in the panel's audit log
     kw={"method":m,"headers":{"X-Real-IP":A.client_ip()}}
     if body is not None:
         kw["json"]=body
