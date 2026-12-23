@@ -57,7 +57,7 @@ LASTSAVE={}      # app id -> last time `last` was written
 def init_tables():
     c=A.db()
     try:
-        c.executescript("""CREATE TABLE IF NOT EXISTS applink_keys(id TEXT PRIMARY KEY,label TEXT NOT NULL DEFAULT '',secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL DEFAULT 0,max_dev INTEGER NOT NULL DEFAULT 1,term INTEGER NOT NULL DEFAULT 1,strict INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'active',last INTEGER NOT NULL DEFAULT 0);
+        c.executescript("""CREATE TABLE IF NOT EXISTS applink_keys(id TEXT PRIMARY KEY,label TEXT NOT NULL DEFAULT '',secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL DEFAULT 0,max_dev INTEGER NOT NULL DEFAULT 1,term INTEGER NOT NULL DEFAULT 0,strict INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'active',last INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS applink_apps(id TEXT PRIMARY KEY,kid TEXT NOT NULL,hwid TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT '',os TEXT NOT NULL DEFAULT '',appver TEXT NOT NULL DEFAULT '',ip TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,last INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'ok',sid TEXT NOT NULL DEFAULT '',skey TEXT NOT NULL DEFAULT '',sexp INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS applink_apps_kid ON applink_apps(kid);
 CREATE INDEX IF NOT EXISTS applink_apps_sid ON applink_apps(sid);""")
@@ -549,7 +549,7 @@ def web_key_new():
     now=int(time.time())
     c=A.db()
     try:
-        c.execute("INSERT INTO applink_keys(id,label,secret,created,expires,max_dev,term,strict) VALUES(?,?,?,?,?,?,?,?)",(kid,label,b64u(os.urandom(32)),now,now+days*86400 if days else 0,md,1 if d.get("term",True) else 0,1 if d.get("strict") else 0))
+        c.execute("INSERT INTO applink_keys(id,label,secret,created,expires,max_dev,term,strict) VALUES(?,?,?,?,?,?,?,?)",(kid,label,b64u(os.urandom(32)),now,now+days*86400 if days else 0,md,1 if d.get("term",False) else 0,1 if d.get("strict") else 0))
         c.commit()
     finally:
         c.close()
