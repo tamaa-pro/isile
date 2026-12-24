@@ -721,3 +721,8 @@ body.menu-open .side,:root[dir=rtl] body.menu-open .side{transform:none;visibili
 .lt{display:inline-flex;gap:6px;flex-wrap:wrap}
 .ac-ud{direction:inherit}
 .nd-gap{margin-top:28px}
+dialog,.dlg-b{overscroll-behavior:contain}
+.dlg-b{-webkit-overflow-scrolling:touch}
+/* inside the Android app's browser view, blurred layers make dialogs render blank and scrolling stutter: drop them there */
+html.inapp .top,html.inapp .ovl,html.inapp .scrim,html.inapp dialog::backdrop{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html.inapp dialog,html.inapp dialog::backdrop,html.inapp .ovl{animation:none!important}

@@ -1,5 +1,5 @@
 'use strict';
-/* isile 1.12.0: "App link" page (Isile Panel Android app): master switch, key files and linked apps. Backend: applink.py
+/* isile 1.12.1: "App link" page (Isile Panel Android app): master switch, key files and linked apps. Backend: applink.py
    Loaded after i18n.js and before app.js (it only uses app.js helpers when a function runs). */
 Object.assign(I18N.ar,{
 nav_applink:'ربط التطبيق',al_title:'ربط التطبيق',al_hint:'اربط تطبيق Isile Panel للأندرويد بهذه اللوحة. الميزة معطّلة افتراضياً، وعند تعطيلها تُغلق كل منافذ التطبيق وتعود اللوحة كأن هذا القسم غير موجود.',

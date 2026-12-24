@@ -1,4 +1,4 @@
-"""isile 1.12.0: link between the panel and the Isile Panel Android app.
+"""isile 1.12.1: link between the panel and the Isile Panel Android app.
 
 Everything about the app lives in this file: the key files, the linked apps, the end-to-end encrypted channel and the terminal.
 
