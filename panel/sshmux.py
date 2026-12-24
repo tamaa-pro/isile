@@ -1,7 +1,8 @@
-import asyncio,ipaddress,os,socket,sys,time
+import asyncio,ipaddress,json,os,socket,sys,time
 SSH_PORT=int(os.environ.get("SSH_PORT","22"))
 PUB_PORT=int(os.environ.get("MUX_PUBLIC_PORT","80"))
 TLS_PORT=int(os.environ.get("MUX_TLS_PORT","10444"))
+TLS_OPEN_PORT=int(os.environ.get("MUX_TLS_OPEN_PORT","10445"))   # TLS with an SNI that is not the panel's own: silent clients are SSH clients
 WEB_PLAIN=int(os.environ.get("MUX_WEB_PLAIN","10080"))
 WEB_TLS=int(os.environ.get("MUX_WEB_TLS","10443"))
 WEB_PLAIN_H2=int(os.environ.get("MUX_WEB_PLAIN_H2","10081"))
@@ -27,6 +28,40 @@ BAN={}
 BANN={}
 HITS={}
 CONN={}
+LIVE={}
+LIVE_DIRTY=[False]
+LIVE_FILE="/tmp/isile-conns-mux.json"
+# Table of the connections this process currently forwards to sshd: {local port of the upstream socket: [client ip, kind, start]}.
+# The panel (root) reads it through /proc/<pid>/root/tmp and matches the port with the peer port of each sshd session,
+# which is the only way to learn the real client address behind a loopback connection.
+def live_add(sw,ip,kind):
+    try:
+        p=sw.get_extra_info("sockname")[1]
+    except Exception:
+        return None
+    LIVE[p]=[ip,kind,int(time.time())]
+    LIVE_DIRTY[0]=True
+    return p
+def live_del(p):
+    if p is not None and LIVE.pop(p,None) is not None:
+        LIVE_DIRTY[0]=True
+async def live_writer():
+    last=0.0
+    while True:
+        await asyncio.sleep(0.3)
+        now=time.time()
+        if not LIVE_DIRTY[0] and now-last<5:
+            continue
+        LIVE_DIRTY[0]=False
+        last=now
+        try:
+            tmp=LIVE_FILE+".tmp"
+            fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+            with os.fdopen(fd,"w") as f:
+                json.dump({"t":now,"c":{str(k):v for k,v in LIVE.items()}},f)
+            os.replace(tmp,LIVE_FILE)
+        except Exception:
+            pass
 def norm(ip):
     ip=(ip or "").strip()
     if ip.lower().startswith("::ffff:") and "." in ip:
@@ -113,12 +148,14 @@ async def pipe(r,w):
             w.close()
     except Exception:
         pass
-async def handle(cr,cw,tls,dns=False):
+async def handle(cr,cw,tls,dns=False,open_sni=False):
     ip="-"
     sw=None
     ssh=False
     counted=False
     held=False
+    got=False
+    lp=None
     t0=time.time()
     try:
         sock=cw.get_extra_info("socket")
@@ -140,10 +177,10 @@ async def handle(cr,cw,tls,dns=False):
         else:
             pn=cw.get_extra_info("peername") or ("-",0)
             ip,sport=norm(pn[0]),int(pn[1])
-        buf,timed=await sniff(cr)
+        buf,timed=await sniff(cr,None)
         if not buf and not timed:
             return
-        if timed and not buf and not dns and not SILENT_SSH:
+        if timed and not buf and not dns and not SILENT_SSH and not open_sni:
             if HELD_N[0]>=HOLD_MAX or HELD.get(ip,0)>=HOLD_IP:
                 return
             HELD[ip]=HELD.get(ip,0)+1
@@ -161,6 +198,7 @@ async def handle(cr,cw,tls,dns=False):
                     HELD.pop(ip,None)
             if not buf:
                 return
+        got=bool(buf)
         ssh=buf.startswith(b"SSH-") or (timed and b"SSH-".startswith(buf))
         if ssh:
             if ip not in LOCAL:
@@ -170,6 +208,7 @@ async def handle(cr,cw,tls,dns=False):
                 counted=True
                 t0=time.time()
             sr,sw=await asyncio.open_connection("127.0.0.1",SSH_PORT)
+            lp=live_add(sw,ip,"dns" if dns else "ssl" if tls else "direct")
             sw.write(buf)
         elif dns and buf[:2]==b"\x16\x03":
             sr,sw=await asyncio.open_connection("127.0.0.1",DNS_TLS_FRONT)
@@ -183,6 +222,7 @@ async def handle(cr,cw,tls,dns=False):
     except Exception:
         pass
     finally:
+        live_del(lp)
         for w in (cw,sw):
             try:
                 if w:
@@ -195,7 +235,7 @@ async def handle(cr,cw,tls,dns=False):
                 CONN[ip]=n
             else:
                 CONN.pop(ip,None)
-            if time.time()-t0<5:
+            if time.time()-t0<5 and not (open_sni and not got):
                 strike(ip)
 ZONES=[]
 ZSTATE={"chk":0.0,"mt":None}
@@ -326,6 +366,7 @@ class DnsFront:
             for k in [k for k,v in self.flows.items() if now-v[1]>90]:
                 self.drop(k)
 async def main():
+    wt=asyncio.get_running_loop().create_task(live_writer())
     servers=[]
     for host in ("0.0.0.0","::"):
         try:
@@ -335,6 +376,7 @@ async def main():
                 raise
             print("IPv6 listener skipped:",e,file=sys.stderr)
     servers.append(await asyncio.start_server(lambda r,w:handle(r,w,True),"127.0.0.1",TLS_PORT,backlog=1024))
+    servers.append(await asyncio.start_server(lambda r,w:handle(r,w,True,False,True),"127.0.0.1",TLS_OPEN_PORT,backlog=1024))
     servers.append(await asyncio.start_server(lambda r,w:handle(r,w,False,True),"127.0.0.1",DNS_PORT,backlog=1024))
     try:
         df=DnsFront(asyncio.get_running_loop())

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"   # Debian's plain `su` leaves the sbin directories out of PATH
 APP=/opt/vpnpanel
 DATA=/var/lib/vpnpanel
 dbget(){ python3 -c 'import sqlite3,sys;r=sqlite3.connect(sys.argv[1],timeout=10).execute("SELECT v FROM settings WHERE k=?",(sys.argv[2],)).fetchone();print(r[0] if r else "")' "$DATA/panel.db" "$1" 2>/dev/null || true; }
@@ -28,6 +29,8 @@ add_header Referrer-Policy "no-referrer" always;
 add_header Content-Security-Policy "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
 location = /login { limit_req zone=vpnlogin burst=10 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
 location ^~ /api/public/ { limit_req zone=vpnlogin burst=30 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
+location ^~ /api/hwid { limit_req zone=vpnlogin burst=60 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
+location ^~ /app/v1/ { limit_req zone=vpnapp burst=200 nodelay; proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
 location / { proxy_pass http://127.0.0.1:8000; proxy_set_header Host \$host; proxy_set_header X-Real-IP \$isile_ip; proxy_set_header X-Forwarded-Proto $PROTO; }
 EOT
 }
@@ -87,6 +90,7 @@ if [ -f /etc/nginx/conf.d/vpnpanel.conf ]; then cp -f /etc/nginx/conf.d/vpnpanel
 {
 cat <<EOT
 limit_req_zone \$binary_remote_addr zone=vpnlogin:10m rate=5r/s;
+limit_req_zone \$binary_remote_addr zone=vpnapp:10m rate=40r/s;
 limit_req_zone \$binary_remote_addr zone=vpnws:10m rate=20r/s;
 limit_conn_zone \$binary_remote_addr zone=vpnconn:10m;
 EOT
@@ -203,21 +207,23 @@ socket = r:TCP_NODELAY=1
 socket = l:SO_KEEPALIVE=1
 [isile-tls]
 accept = 0.0.0.0:443
-connect = 127.0.0.1:10444
+connect = 127.0.0.1:10445
 cert = /etc/letsencrypt/live/$d/fullchain.pem
 key = /etc/letsencrypt/live/$d/privkey.pem
-protocol = proxy"
-if [ "$pdok" = 1 ]; then
-# Name-based virtual services (SNI): the panel subdomain gets its own certificate, the main domain keeps its own.
-# Any other name (or none) falls back to the first service above.
-STUN="$STUN
+protocol = proxy
 
 [isile-main]
 sni = isile-tls:$d
 connect = 127.0.0.1:10444
 cert = /etc/letsencrypt/live/$d/fullchain.pem
 key = /etc/letsencrypt/live/$d/privkey.pem
-protocol = proxy
+protocol = proxy"
+# Name-based virtual services (SNI). Visitors that use the real domain (browsers, the panel) go to the strict multiplexer port
+# 10444, where a silent connection is held until the client speaks. Any other name (or none), e.g. a custom SNI such as an
+# SSH SSL app uses, falls back to the first service above and reaches port 10445, where a silent connection is an SSH client
+# waiting for the server banner. The panel subdomain also gets its own certificate.
+if [ "$pdok" = 1 ]; then
+STUN="$STUN
 
 [isile-panel]
 sni = isile-tls:$PD

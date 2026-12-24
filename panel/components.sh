@@ -2,6 +2,7 @@
 # Usage: components.sh <install|uninstall|refresh> <xray|wsbridge|udpcustom|vaydns|slowdns>
 # Output goes to stdout/stderr: the caller (install.sh or the panel job) redirects it to the log.
 set -Eeuo pipefail
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"   # Debian's plain `su` leaves the sbin directories out of PATH
 export DEBIAN_FRONTEND=noninteractive
 APP=/opt/vpnpanel
 DATA=/var/lib/vpnpanel
@@ -19,6 +20,9 @@ VAYDNS_URL="${VAYDNS_URL:-}"
 VAYDNS_SHA256="$(echo "${VAYDNS_SHA256:-}" | tr 'A-F' 'a-f' | tr -d ' ')"
 VAYDNS_UDP=5300
 VAYDNS_UPSTREAM=10053
+SOCKS_USER=vpnsocks
+SOCKS_USERS=/etc/vpnpanel/socks-users.json
+SOCKS_PORT=10054
 SLOWDNS_DIR=/usr/local/lib/isile/slowdns
 SLOWDNS_USER=slowdns
 SLOWDNS_ENV=/etc/vpnpanel/slowdns.env
@@ -383,9 +387,22 @@ chmod 644 "$DNSFRONT_NFT"
 # the redirect rewrites the destination port before the firewall sees it, so the front port must be open
 if command -v ufw >/dev/null 2>&1; then ufw allow "$DNSFRONT_UDP/udp" >/dev/null 2>&1 || true; fi
 }
+# Legacy cleanup (1.9.5): the VayDNS Direct SOCKS5 server was removed. Older installs may still have its service, user and files.
+socks_files(){
+systemctl disable --now vpnsocks >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/vpnsocks.service "$SOCKS_USERS"
+rm -rf /run/vpnsocks
+id "$SOCKS_USER" >/dev/null 2>&1 && userdel "$SOCKS_USER" >/dev/null 2>&1 || true
+getent group "$SOCKS_USER" >/dev/null 2>&1 && groupdel "$SOCKS_USER" >/dev/null 2>&1 || true
+return 0
+}
 vaydns_files(){
 install -d -m755 /usr/local/lib/isile "$VAYDNS_DIR" /etc/vpnpanel
 rm -f "$VAYDNS_DIR/redirect.nft"
+if [ -f "$VAYDNS_ENV" ] && ! grep -q '^VAYDNS_RTYPE=' "$VAYDNS_ENV"; then echo "VAYDNS_RTYPE=txt" >> "$VAYDNS_ENV"; fi
+# 1.9.7: optional server flags (-idle-timeout / -keepalive / -mtu) come from the panel through VAYDNS_OPTS; empty = engine defaults
+if [ -f "$VAYDNS_ENV" ] && ! grep -q '^VAYDNS_OPTS=' "$VAYDNS_ENV"; then echo "VAYDNS_OPTS=" >> "$VAYDNS_ENV"; fi
+socks_files
 dnsfront_files
 cat > /etc/systemd/system/vaydns.service <<EOT
 [Unit]
@@ -398,7 +415,7 @@ Group=$VAYDNS_USER
 EnvironmentFile=$VAYDNS_ENV
 ExecStartPre=-+/usr/sbin/nft delete table inet isile_vaydns
 ExecStartPre=-+/usr/sbin/nft -f $DNSFRONT_NFT
-ExecStart=$VAYDNS_DIR/vaydns-server -udp :$VAYDNS_UDP -privkey-file $VAYDNS_DIR/server.key -domain \${VAYDNS_DOMAIN} -upstream 127.0.0.1:$VAYDNS_UPSTREAM
+ExecStart=$VAYDNS_DIR/vaydns-server -udp :$VAYDNS_UDP -privkey-file $VAYDNS_DIR/server.key -record-type \${VAYDNS_RTYPE} -domain \${VAYDNS_DOMAIN} -upstream 127.0.0.1:$VAYDNS_UPSTREAM \$VAYDNS_OPTS
 ExecStopPost=-+/bin/sh -c "systemctl is-active --quiet slowdns || /usr/sbin/nft delete table inet isile_dns"
 Restart=always
 RestartSec=3
@@ -477,8 +494,10 @@ echo "VayDNS installed. Set the tunnel domain in Settings > Components, then add
 }
 uninstall_vaydns(){
 echo "Removing VayDNS"
-systemctl disable --now vaydns >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/vaydns.service "$VAYDNS_ENV" "$VAYDNS_INFO"
+systemctl disable --now vaydns vpnsocks >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/vaydns.service /etc/systemd/system/vpnsocks.service "$VAYDNS_ENV" "$VAYDNS_INFO" "$SOCKS_USERS"
+id "$SOCKS_USER" >/dev/null 2>&1 && userdel "$SOCKS_USER" >/dev/null 2>&1 || true
+getent group "$SOCKS_USER" >/dev/null 2>&1 && groupdel "$SOCKS_USER" >/dev/null 2>&1 || true
 nft delete table inet isile_vaydns >/dev/null 2>&1 || true
 if [ ! -d "$SLOWDNS_DIR" ]; then
 nft delete table inet isile_dns >/dev/null 2>&1 || true

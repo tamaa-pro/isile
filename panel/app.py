@@ -7,6 +7,10 @@ from urllib.request import urlopen,Request
 from flask import Flask,request,session,jsonify,render_template,redirect,Response,has_request_context
 from werkzeug.security import generate_password_hash,check_password_hash
 import sshconn
+import apisub
+import tgbot
+import nodes
+import applink
 BASE=os.path.dirname(os.path.abspath(__file__))
 APPDIR=os.path.dirname(BASE)
 DATA="/var/lib/vpnpanel"
@@ -75,6 +79,7 @@ LOCK=threading.RLock()
 FAILS={}
 CPU={}
 ACTIVE={}
+SEEN={}      # account -> last time it was seen connected (memory only, starts empty after a restart)
 ACTIVE_MIN=1024
 ACTIVE_TTL=25
 RUN=None
@@ -117,11 +122,26 @@ CREATE INDEX IF NOT EXISTS login_log_ts ON login_log(ts);""")
         c.execute("ALTER TABLE accounts ADD COLUMN public INTEGER NOT NULL DEFAULT 0")
     if "ptoken" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN ptoken TEXT NOT NULL DEFAULT ''")
+    if "monthly" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN monthly INTEGER NOT NULL DEFAULT 0")
+    if "mkey" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN mkey TEXT NOT NULL DEFAULT ''")
+    if "creator" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN creator TEXT NOT NULL DEFAULT ''")
+    if "node" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN node TEXT NOT NULL DEFAULT ''")
+    if "rev" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN rev INTEGER NOT NULL DEFAULT 1")
+    if "ctr" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN ctr INTEGER NOT NULL DEFAULT 0")
     for r in c.execute("SELECT name FROM accounts WHERE ptoken=''").fetchall():
         c.execute("UPDATE accounts SET ptoken=? WHERE name=?",(new_token(),r["name"]))
     c.execute("UPDATE accounts SET transport='direct',tls='plain' WHERE proto='ssh' AND transport='ssl' AND tls='plain'")
     c.execute("UPDATE accounts SET tls='tls' WHERE proto='ssh' AND transport='ssl' AND tls!='tls'")
     c.execute("UPDATE accounts SET tls='plain' WHERE proto='ssh' AND transport IN ('dns','slowdns','direct') AND tls!='plain'")
+    # 1.9.5: the VayDNS Direct (SOCKS5) account type was removed; its accounts cannot work any more
+    c.execute("DELETE FROM accounts WHERE proto='socks'")
+    c.execute("DELETE FROM settings WHERE k='socks_base'")
     if not c.execute("SELECT 1 FROM settings WHERE k='banner_on'").fetchone():
         br=c.execute("SELECT v FROM settings WHERE k='banner'").fetchone()
         if br is not None and br["v"]=="":
@@ -175,6 +195,8 @@ def puts(d):
     c.executemany("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",[(k,str(v)) for k,v in d.items()])
     c.commit()
     c.close()
+    apisub.init_tables()
+    applink.init_tables()
 def host():
     return get("domain","") or get("server_ip","")
 def tls_on():
@@ -220,7 +242,12 @@ def next_uid(c):
     if u>=UID1:
         raise RuntimeError("no free uid")
     return u
+def _pw_safe(n,pw):
+    # chpasswd reads "name:password" lines: a newline or colon in either value must never reach it
+    if not NAME_RE.fullmatch(str(n)) or not SECRET_RE.fullmatch(str(pw)):
+        raise RuntimeError("bad account values")
 def ssh_add(n,pw,uid):
+    _pw_safe(n,pw)
     r=sh(["useradd","-M","-N","-g","vpnusers","-s","/usr/sbin/nologin","-u",str(uid),n])
     if r.returncode:
         raise RuntimeError(r.stderr.strip() or "useradd failed")
@@ -229,6 +256,7 @@ def ssh_add(n,pw,uid):
         sh(["userdel","-f",n])
         raise RuntimeError(r.stderr.strip() or "chpasswd failed")
 def ssh_pass(n,pw):
+    _pw_safe(n,pw)
     sh(["chpasswd"],inp=n+":"+pw+"\n")
     sh(["pkill","-KILL","-u",n])
 def ssh_lock(n,lock):
@@ -385,6 +413,68 @@ def vaydns_pub():
     return dns_pub(VAYDNS_PUB)
 def slowdns_pub():
     return dns_pub(SLOWDNS_PUB)
+# Client-side options shown to users. The record type must match the server: vaydns-server answers only its configured
+# -record-type (see vaydns_env_write), so changing it here restarts the server with the same value. Transport = how the CLIENT reaches a DNS resolver: udp, dot (TCP 853) or doh (HTTPS).
+VAYDNS_TRANSPORTS=("udp","dot","doh")
+VAYDNS_RTYPES=("txt","null","cname","mx","ns","srv","caa","a","aaaa")
+RES_HOST_RE=re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(?::(\d{1,5}))?$")
+DOH_RE=re.compile(r"^https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::(\d{1,5}))?(?:/[A-Za-z0-9._~%!$&'()*+,;=:@/-]{0,200})?$")
+def vaydns_resolver_ok(tr,rs):
+    if not rs:
+        return True
+    m=(DOH_RE if tr=="doh" else RES_HOST_RE).fullmatch(rs)
+    if not m:
+        return False
+    return m.group(1) is None or 0<int(m.group(1))<65536
+def vaydns_client():
+    tr=get("vaydns_transport","udp")
+    if tr not in VAYDNS_TRANSPORTS:
+        tr="udp"
+    rt=get("vaydns_rtype","")
+    if rt not in VAYDNS_RTYPES:
+        rt=""
+    rs=get("vaydns_resolver","")
+    if not vaydns_resolver_ok(tr,rs):
+        rs=""
+    return tr,rs,rt
+# VayDNS session timing: -idle-timeout and -keepalive exist on BOTH server and client and must be identical on both (keepalive < idle-timeout);
+# -mtu (max UDP payload of the server's responses) is a server-only flag. 0 = not set, the engine default applies.
+VAYDNS_IDLE_DEF=10
+VAYDNS_KEEP_DEF=2
+VAYDNS_MTU_DEF=1232
+VAYDNS_IDLE_RANGE=(2,86400)
+VAYDNS_KEEP_RANGE=(1,86399)
+VAYDNS_MTU_RANGE=(512,1452)
+def vaydns_int(v,rng):
+    """'' or 0 -> 0 (default); an int inside rng -> that int; anything else -> None."""
+    try:
+        n=int(str(v).strip() or 0)
+    except (TypeError,ValueError):
+        return None
+    if n==0:
+        return 0
+    return n if rng[0]<=n<=rng[1] else None
+def vaydns_timing_ok(idle,keep):
+    return (keep or VAYDNS_KEEP_DEF)<(idle or VAYDNS_IDLE_DEF)
+def vaydns_adv():
+    idle=vaydns_int(get("vaydns_idle",""),VAYDNS_IDLE_RANGE) or 0
+    keep=vaydns_int(get("vaydns_keepalive",""),VAYDNS_KEEP_RANGE) or 0
+    mtu=vaydns_int(get("vaydns_mtu",""),VAYDNS_MTU_RANGE) or 0
+    if not vaydns_timing_ok(idle,keep):
+        idle=keep=0
+    return idle,keep,mtu
+def vaydns_client_flags():
+    idle,keep,_=vaydns_adv()
+    return (" -idle-timeout %ds"%idle if idle else "")+(" -keepalive %ds"%keep if keep else "")
+def vaydns_server_opts():
+    idle,keep,mtu=vaydns_adv()
+    return " ".join(x for x in ("-idle-timeout %ds"%idle if idle else "","-keepalive %ds"%keep if keep else "","-mtu %d"%mtu if mtu else "") if x)
+def vaydns_client_args(ip):
+    """(transport flag, resolver, record type). Without a resolver the client talks straight to this server over UDP 53."""
+    tr,rs,rt=vaydns_client()
+    if not rs:
+        return "-udp","%s:%d"%(ip,VAYDNS_PORT),rt
+    return "-"+tr,rs,rt
 def dns_info(path):
     o={}
     try:
@@ -400,10 +490,10 @@ def vaydns_info():
     return dns_info(VAYDNS_INFO)
 def slowdns_info():
     return dns_info(SLOWDNS_INFO)
-def dns_env_write(path,var,d):
+def dns_env_write(path,var,d,extra=""):
     try:
         if d:
-            txt="%s=%s\n"%(var,d)
+            txt="%s=%s\n"%(var,d)+extra
             try:
                 with open(path) as f:
                     if f.read()==txt:
@@ -424,7 +514,9 @@ def dns_env_write(path,var,d):
         traceback.print_exc()
     return False
 def vaydns_env_write():
-    return dns_env_write(VAYDNS_ENV,"VAYDNS_DOMAIN",vaydns_domain())
+    # The server ONLY answers queries whose QTYPE equals its own -record-type (default txt) and replies NXDOMAIN to
+    # anything else, so the record type chosen for the clients must also be passed to vaydns-server.
+    return dns_env_write(VAYDNS_ENV,"VAYDNS_DOMAIN",vaydns_domain(),"VAYDNS_RTYPE=%s\nVAYDNS_OPTS=%s\n"%(vaydns_client()[2] or "txt",vaydns_server_opts()))
 def slowdns_env_write():
     return dns_env_write(SLOWDNS_ENV,"SLOWDNS_DOMAIN",slowdns_domain())
 def dns_zones_write(off=None):
@@ -553,8 +645,26 @@ def harvest_xray():
     return out
 # ---- UDP Custom: per-account sessions (from its log) and usage (nft counters per client ip:port) ----
 import ipaddress
-UDPS={}
+UDPS={}   # src -> [user, udp-custom pid, last inbound packet, last data burst, first seen] (times are 0 until proven)
 UDPEND={}
+# udp-custom does not always log "Client disconnected" (client left the network, NAT timeout, restart), so a session that
+# stays in the log forever would be counted forever. A session is alive only while packets from its address keep arriving
+# (counted by nft); it is dropped after UDP_IDLE seconds of silence and forgotten after UDP_PURGE.
+UDP_IDLE=90
+UDP_PURGE=900
+UDP_BURST=1024
+UDP_ACT_WIN=25
+RE_UTS=re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(Z|[+-]\d\d:?\d\d)?")
+def udp_ts(l):
+    m=RE_UTS.match(l)
+    if not m:
+        return None
+    z=m.group(2) or "+0000"
+    z="+0000" if z=="Z" else z.replace(":","")
+    try:
+        return datetime.strptime(m.group(1)+z,"%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except ValueError:
+        return None
 UDPS_LOCK=threading.Lock()
 UDP_MAIN=[None]
 UDP_INIT=[False]
@@ -574,15 +684,31 @@ def udp_line(l):
         if "Client connected" in l:
             u=RE_UUSER.search(l)
             if u and RE_UNAME.fullmatch(u.group(1)):
-                UDPS[src]=(u.group(1),pid)
+                now=time.time()
+                ts=udp_ts(l)
+                fresh=ts is None or now-ts<UDP_IDLE
+                old=UDPS.get(src)
+                if old and old[0]==u.group(1) and old[1]==pid:
+                    if fresh:
+                        old[2]=max(old[2],ts or now)
+                else:
+                    # a line replayed from the journal (panel start) proves nothing: the session must show traffic first
+                    UDPS[src]=[u.group(1),pid,(ts or now) if fresh else 0.0,0.0,now]
         elif "Client disconnected" in l:
             v=UDPS.pop(src,None)
             if v:
                 UDPEND[src]=v[0]
 def udp_sessions():
+    """Every session still tracked (nft counters are kept for these)."""
     with UDPS_LOCK:
         m=UDP_MAIN[0]
         return [(s,v[0]) for s,v in UDPS.items() if m is None or not v[1] or v[1]==m]
+def udp_live():
+    """Sessions that are really alive: [(src, user, time of the last data burst)]."""
+    now=time.time()
+    with UDPS_LOCK:
+        m=UDP_MAIN[0]
+        return [(s,v[0],v[3]) for s,v in UDPS.items() if (m is None or not v[1] or v[1]==m) and now-v[2]<UDP_IDLE]
 def udp_follow():
     while True:
         try:
@@ -617,9 +743,12 @@ def harvest_udp():
             return out
         UDP_INIT[0]=True
         UDP_LAST.clear()
-    cur=dict(udp_sessions())
+    now_t=time.time()
     with UDPS_LOCK:
+        for src in [x for x,v in UDPS.items() if now_t-max(v[2],v[4])>UDP_PURGE]:
+            UDPS.pop(src,None)
         UDPEND.clear()
+    cur=dict(udp_sessions())
     r=sh(["nft","-j","-a","list","table","inet","vpnudp"])
     if r.returncode:
         UDP_INIT[0]=False
@@ -647,6 +776,13 @@ def harvest_udp():
         d=b-last if b>=last else b
         UDP_LAST[key]=b
         if d>0:
+            with UDPS_LOCK:
+                e=UDPS.get(key[0])
+                if e:
+                    if key[1]=="i":
+                        e[2]=now_t
+                    if d>=UDP_BURST:
+                        e[3]=now_t
             o=out.setdefault(u,[0,0])
             o[0 if key[1]=="i" else 1]+=d
         if key[0] not in cur:
@@ -709,6 +845,13 @@ def is_live(n,proto,status,conn):
     if proto=="ssh":
         return conn>0
     return time.time()-ACTIVE.get(n,0)<ACTIVE_TTL
+def last_seen(n):
+    return int(max(SEEN.get(n,0),ACTIVE.get(n,0)))
+def is_flow(n,proto,live):
+    """Connected AND data moving: for SSH at least one session passed data in the last seconds (an idle session is only connected)."""
+    if not live:
+        return False
+    return CONN.get(n,{}).get("act",0)>0 if proto=="ssh" else True
 def speed_of(n):
     sp=SPEED.get(n)
     if not sp or time.time()-sp[2]>SPEED_TTL:
@@ -722,6 +865,23 @@ def public_on():
     return get("public_page","0")=="1"
 def token_mode():
     return get("public_token","0")=="1"
+PUB_GROUPS=(("state",("name","status","conn")),("time",("left","expires","created")),("data",("used","limit","remaining","percent","updown","speed")),("dev",("dev_limit","dev_active","via","seen")),("acc",("protocol","server","location")))
+PUB_FIELDS=tuple(f for g in PUB_GROUPS for f in g[1])
+PUB_STYLES=("classic","sections","visual")
+def pub_style():
+    v=get("public_style","visual")
+    return v if v in PUB_STYLES else "sections"
+def pub_hidden():
+    return {f for f in get("public_hide","").split(",") if f in PUB_FIELDS}
+def pub_restrict_own():
+    return get("public_restrict","1")=="1"
+def pub_visible(r):
+    """Fields of the public page an account may show: an account whose own page switch is on is exempt from the list when the
+    "restrict individually enabled pages" option is off."""
+    if r["public"] and not pub_restrict_own():
+        return list(PUB_FIELDS)
+    h=pub_hidden()
+    return [f for f in PUB_FIELDS if f not in h]
 def public_row(key):
     key=(key or "").lower()
     c=db()
@@ -756,7 +916,7 @@ def placeholder(sk,p,m):
 def xray_conf(c):
     sk=get("secret_key")
     cl={(p,m,n):[] for p in V2 for m in MODES for n in V2NETS}
-    for r in c.execute("SELECT * FROM accounts WHERE status='active' AND proto IN ('vless','vmess','trojan') ORDER BY name"):
+    for r in c.execute("SELECT * FROM accounts WHERE status='active' AND node='' AND proto IN ('vless','vmess','trojan') ORDER BY name"):
         net=r["transport"] if r["transport"] in V2NETS else "ws"
         for m in (MODES if r["tls"]=="both" else (r["tls"],)):
             if (r["proto"],m,net) in cl:
@@ -891,10 +1051,31 @@ def reconcile(c):
                 continue
             c.execute("UPDATE accounts SET status=? WHERE name=?",(new,r["name"]))
             c.commit()
-            if r["proto"]=="ssh":
+            if r["proto"]=="ssh" and not r["node"]:
                 ssh_lock(r["name"],new!="active")
         c.commit()
         xray_sync(c)
+def month_key():
+    return pnow().strftime("%Y-%m")
+def monthly_reset(c):
+    """Accounts with the monthly switch on get their usage back to zero when a new month starts (panel time zone).
+    Turning the switch on mid-month only records the current month, it never resets at once."""
+    if nodes.NODEM[0]:
+        return
+    cur=month_key()
+    with LOCK:
+        rows=c.execute("SELECT name,mkey FROM accounts WHERE monthly=1 AND mkey!=?",(cur,)).fetchall()
+        if not rows:
+            return
+        collect(c)
+        for r in rows:
+            if r["mkey"]:
+                c.execute("UPDATE accounts SET up=0,down=0,mkey=?,rev=rev+1,ctr=ctr+1 WHERE name=?",(cur,r["name"]))
+                audit("account-monthly-reset",r["name"])
+            else:
+                c.execute("UPDATE accounts SET mkey=? WHERE name=?",(cur,r["name"]))
+        c.commit()
+        reconcile(c)
 def apply_components(c):
     with LOCK:
         off=combos_off()
@@ -976,37 +1157,172 @@ def track_traffic():
         daily_add(drx,dtx)
     except Exception:
         traceback.print_exc()
+CONN_MODES=("sessions","ips","active","hwid")
+CONN_KEY={"sessions":"sess","ips":"ips","active":"act","hwid":"hw"}
+CONN_MODE=["ips"]
+CONN_TOTAL={"n":0,"sess":0,"ips":0,"act":0,"hw":0}
+# ---- HWID counting: the account owner's own app reports a permanent device id ----
+# The app calls /api/hwid every ~30 s while its tunnel is up (and once more with bye=1 when it disconnects).
+# A device is connected while its last beat is younger than HW_TTL; many sessions of one device share one id and count once.
+HW={}          # account -> {hwid: [first beat, last beat, client ip, beats]}
+HW_LOCK=threading.Lock()
+HW_TTL=75
+HW_MAX=64      # distinct ids kept per account (a flood cannot grow the table)
+HW_RE=re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
+HW_RATE={}     # ip -> [requests in the window, window start]
+HW_BAD={}      # ip -> [rejected requests, first]
+def hw_live(n,now=None):
+    now=now or time.time()
+    with HW_LOCK:
+        return {h:list(v) for h,v in HW.get(n,{}).items() if now-v[1]<=HW_TTL}
+def hw_purge(now):
+    with HW_LOCK:
+        for n in list(HW):
+            d=HW[n]
+            for h in [h for h,v in d.items() if now-v[1]>HW_TTL*4]:
+                d.pop(h,None)
+            if not d:
+                HW.pop(n,None)
+        for tbl,win in ((HW_RATE,60),(HW_BAD,600)):
+            for k in [k for k,v in tbl.items() if now-v[1]>win]:
+                tbl.pop(k,None)
+def hw_list(d):
+    return sorted(([h,v[2],int(v[0]),int(v[1])] for h,v in d.items()),key=lambda x:x[2])
+def conn_merge(ss,lg):
+    """sshd sessions of one account (+ its live UDP Custom log sessions [(ip, last data burst)]) -> one session list.
+    UDP Custom that reaches sshd is already among the sshd sessions (adding the log again would count it twice);
+    when no sshd session stands behind it the log sessions are the only record."""
+    ua=[s for s in ss if s["via"]=="udp"]
+    rest=[s for s in ss if s["via"]!="udp"]
+    now=time.time()
+    if any(s["age"]>4 for s in ua):
+        ips=[]
+        for ip,_ in lg:
+            if ip not in ips:
+                ips.append(ip)
+        ips=ips[:len(ua)]
+        for i,s in enumerate(ua):
+            s["ip"]=ips[min(i,len(ips)-1)] if ips else "-"
+        out=rest+ua
+    else:
+        out=rest+[{"pid":None,"st":0,"ip":ip,"via":"udp","act":now-dt<UDP_ACT_WIN,"age":9999.0} for ip,dt in lg]
+    out.sort(key=lambda s:(s["st"],s["pid"] or 0))
+    return out
+def conn_counts(ss):
+    ips=set()
+    unk=0
+    act=0
+    by={}
+    for s in ss:
+        if s["ip"] in ("-",""):
+            unk+=1
+        else:
+            ips.add(s["ip"])
+        if s["act"]:
+            act+=1
+        by[s["via"]]=by.get(s["via"],0)+1
+    return {"sess":len(ss),"ips":len(ips)+unk,"act":act,"ip_list":sorted(ips),"unk":unk,"by":by}
+def conn_over(ss,L,mode):
+    """(number of connections in the limit's own unit, sessions to cut): the oldest L stay."""
+    es=[s for s in ss if s["pid"]]
+    if mode=="ips":
+        groups=[]
+        idx={}
+        for s in es:
+            k=s["ip"] if s["ip"] not in ("-","") else ("pid",s["pid"])
+            if k not in idx:
+                idx[k]=len(groups)
+                groups.append([])
+            groups[idx[k]].append(s)
+        return len(groups),[s for g in groups[L:] for s in g]
+    return len(es),es[L:]
 def conn_cycle():
     global CONN
-    now=time.time()
     c=db()
     try:
-        rows=c.execute("SELECT name,proto,uid,status,conn_limit FROM accounts").fetchall()
+        rows=c.execute("SELECT name,proto,uid,status,conn_limit,transport FROM accounts WHERE node=''").fetchall()
+        m=c.execute("SELECT v FROM settings WHERE k='conn_mode'").fetchone()
     finally:
         c.close()
+    mode=m["v"] if m and m["v"] in CONN_MODES else "ips"
+    CONN_MODE[0]=mode
+    key=CONN_KEY[mode]
+    srows=[r for r in rows if r["proto"]=="ssh"]
+    um={r["uid"]:r for r in srows if r["uid"] is not None}
+    scanned=sshconn.scan(um)
+    udp={}
+    for src,u,dt in udp_live():
+        udp.setdefault(u,[]).append((src.rpartition(":")[0].strip("[]"),dt))
     new={}
-    um={r["uid"]:r for r in rows if r["proto"]=="ssh" and r["uid"] is not None}
-    for uid,l in sshconn.scan(um).items():
-        r=um[uid]
+    all_ips=set()
+    tot={"sess":0,"ips":0,"act":0,"hw":0}
+    for r in srows:
         n=r["name"]
-        new[n]={"n":len(l),"ips":[]}
+        ss=[dict(x) for x in scanned.get(r["uid"],[])] if r["uid"] is not None else []
+        lg=udp.get(n,[])
+        if not ss and not lg:
+            continue
+        ss=conn_merge(ss,lg)
+        e=conn_counts(ss)
+        e["hw"]=e["ips"]
+        if mode=="hwid" and r["transport"]!="udp":
+            # sessions of one device share its id: the count is the live ids (never more than the real sshd sessions);
+            # a UDP Custom session, or an account whose app does not report ids yet, keeps the IP counting
+            real=[x for x in ss if x["via"]!="udp"]
+            hwl=hw_live(n)
+            if hwl and real:
+                e["hw"]=min(len(hwl),len(real))+len({x["ip"] for x in ss if x["via"]=="udp"})
+                e["hwm"]=True
+                e["hwl"]=hw_list(hwl)
+        e["n"]=e[key]
+        new[n]=e
+        all_ips.update(e["ip_list"])
+        tot["sess"]+=e["sess"]
+        tot["act"]+=e["act"]
+        tot["ips"]+=e["unk"]
+        tot["hw"]+=e["hw"]
         L=r["conn_limit"]
-        if L and len(l)>L and r["status"]=="active":
-            SSH_OVER[n]=SSH_OVER.get(n,0)+1
-            if SSH_OVER[n]>=2:
-                for st,pid in l[L:]:
-                    sshconn.kill(pid)
+        if L and r["status"]=="active":
+            if mode=="hwid" and e.get("hwm"):
+                es=[x for x in ss if x["pid"]]
+                cnt=e["hw"]
+                over=es[-(cnt-L):] if cnt>L and es else []
+            else:
+                cnt,over=conn_over(ss,L,"ips" if mode=="hwid" else mode)
+            if cnt>L:
+                SSH_OVER[n]=SSH_OVER.get(n,0)+1
+                if SSH_OVER[n]>=2:
+                    for s in over:
+                        sshconn.kill(s["pid"])
+            else:
+                SSH_OVER.pop(n,None)
         else:
             SSH_OVER.pop(n,None)
-    names={r["name"] for r in rows if r["proto"]=="ssh"}
-    for src,u in udp_sessions():
-        if u in names:
-            e=new.setdefault(u,{"n":0,"ips":[]})
-            e["n"]+=1
-            e["ips"].append(src.rpartition(":")[0].strip("[]"))
+    now=time.time()
+    if mode=="hwid":
+        for r in rows:
+            if r["proto"] in ("vless","vmess","trojan") and r["status"]=="active":
+                hwl=hw_live(r["name"],now)
+                if hwl:
+                    ipl=sorted({v[2] for v in hwl.values() if v[2] not in ("-","")})
+                    new[r["name"]]={"sess":0,"ips":len(ipl),"act":0,"ip_list":ipl,"unk":0,"by":{},"hw":len(hwl),"n":len(hwl),"hwm":True,"hwl":hw_list(hwl)}
+                    tot["hw"]+=len(hwl)
+    hw_purge(now)
+    tot["ips"]+=len(all_ips)
+    tot["n"]=tot[key]
     for n in [n for n in SSH_OVER if n not in new]:
         SSH_OVER.pop(n,None)
+    CONN_TOTAL.clear()
+    CONN_TOTAL.update(tot)
+    for n,v in new.items():
+        if v.get("sess",0)>0 or v.get("hw",0)>0:
+            SEEN[n]=now
+    if len(SEEN)>CONN_MAX*20:
+        SEEN.clear()
     CONN=new
+def conn_x(n):
+    cn=CONN.get(n,{})
+    return {"sessions":cn.get("sess",0),"ips":cn.get("ips",0),"active":cn.get("act",0),"hwid":cn.get("hw",0) if cn.get("hwm") else None}
 def conn_worker():
     while True:
         time.sleep(1)
@@ -1028,6 +1344,7 @@ def worker():
                     if dns_sig()!=DNSSIG[0]:
                         nft_apply(c)
                     if n%3==0:
+                        monthly_reset(c)
                         reconcile(c)
                 finally:
                     c.close()
@@ -1246,8 +1563,14 @@ def fail(ip):
     now=time.time()
     for k in [k for k,v in FAILS.items() if now-v[1]>900]:
         FAILS.pop(k,None)
+    if len(FAILS)>20000:
+        FAILS.clear()
     f=FAILS.get(ip,[0,now])
     FAILS[ip]=[f[0]+1,now]
+@app.before_request
+def node_gate():
+    if nodes.NODEM[0] and not (request.path=="/login" and request.method=="GET"):
+        return Response("This server is managed by a master panel.",404)
 @app.after_request
 def headers(r):
     if request.path.startswith("/static/fa/"):
@@ -1568,6 +1891,8 @@ def stats():
     rx,tx=net_totals()
     o=dict(version=VERSION,cpu=cpu_pct(),core_pct=cpu_cores(),cores=os.cpu_count() or 1,load=list(os.getloadavg()),mem_total=mem.get("MemTotal",0),mem_used=mem.get("MemTotal",0)-mem.get("MemAvailable",0),disk_total=du.total,disk_used=du.used,uptime=up,net_rx=rx,net_tx=tx,ts=time.time(),services=sv,domain=get("domain",""),host=host(),tls_on=tls_on())
     o.update(month_info())
+    o["conn_total"]=dict(CONN_TOTAL)
+    o["conn_mode"]=CONN_MODE[0]
     o["ports"]=ports_info()
     o["days"]=month_days()
     return jsonify(o)
@@ -1606,7 +1931,7 @@ def dns_of(dom):
 @auth
 def settings_get():
     s=gets("cap_gb","cap_basis")
-    o={"domain":get("domain",""),"panel_domain":panel_domain(),"panel_domain_on":panel_domain_on(),"server_ip":get("server_ip",""),"tls_on":tls_on(),"public_page":public_on(),"public_token":token_mode(),"banner":get("banner",DEFAULT_BANNER),"banner_on":get("banner_on","1")=="1","banner_default":DEFAULT_BANNER,"decoy_on":get("decoy_on","0")=="1","decoy_url":get("decoy_url",""),"tz":panel_tz(),"tz_region":tz_region(),"tz_utc":get("tz_utc","0")=="1","tz_list":tz_list(),"totp_on":bool(totp_secret()),"sess_mode":sess_mode(),"channel":channel_of(repo_info()[1])}
+    o={"domain":get("domain",""),"panel_domain":panel_domain(),"panel_domain_on":panel_domain_on(),"server_ip":get("server_ip",""),"tls_on":tls_on(),"public_page":public_on(),"public_token":token_mode(),"public_style":pub_style(),"public_hide":sorted(pub_hidden()),"public_restrict":pub_restrict_own(),"public_groups":[[g,list(f)] for g,f in PUB_GROUPS],"banner":get("banner",DEFAULT_BANNER),"banner_on":get("banner_on","1")=="1","banner_default":DEFAULT_BANNER,"decoy_on":get("decoy_on","0")=="1","decoy_url":get("decoy_url",""),"tz":panel_tz(),"tz_region":tz_region(),"tz_utc":get("tz_utc","0")=="1","tz_list":tz_list(),"totp_on":bool(totp_secret()),"sess_mode":sess_mode(),"conn_mode":(lambda v:v if v in CONN_MODES else "ips")(get("conn_mode","ips")),"channel":channel_of(repo_info()[1])}
     o.update(month_info())
     return jsonify(o)
 @app.post("/api/settings")
@@ -1650,10 +1975,24 @@ def settings_set():
         if d["sess_mode"] not in SESS_MODES:
             return err("bad_values")
         upd["sess_mode"]=d["sess_mode"]
+    if "conn_mode" in d:
+        if d["conn_mode"] not in CONN_MODES:
+            return err("bad_values")
+        upd["conn_mode"]=d["conn_mode"]
     if "public_page" in d:
         upd["public_page"]="1" if d["public_page"] else "0"
     if "public_token" in d:
         upd["public_token"]="1" if d["public_token"] else "0"
+    if "public_style" in d:
+        if d["public_style"] not in PUB_STYLES:
+            return err("bad_values")
+        upd["public_style"]=d["public_style"]
+    if "public_hide" in d:
+        if not isinstance(d["public_hide"],list) or any(f not in PUB_FIELDS for f in d["public_hide"]):
+            return err("bad_values")
+        upd["public_hide"]=",".join(f for f in PUB_FIELDS if f in d["public_hide"])
+    if "public_restrict" in d:
+        upd["public_restrict"]="1" if d["public_restrict"] else "0"
     dy={}
     if "decoy_on" in d:
         dy["decoy_on"]="1" if d["decoy_on"] else "0"
@@ -2042,12 +2381,13 @@ def do_reset():
     with LOCK:
         c=db()
         try:
-            for r in c.execute("SELECT name,proto FROM accounts").fetchall():
+            for r in c.execute("SELECT name,proto FROM accounts WHERE node=''").fetchall():
                 if r["proto"]=="ssh":
                     ssh_del(r["name"])
             c.execute("DELETE FROM accounts")
+            apisub.on_reset(c)
             c.execute("DELETE FROM daily")
-            c.execute("DELETE FROM settings WHERE k IN ('cap_gb','cap_basis','public_page','public_token','banner','banner_on')")
+            c.execute("DELETE FROM settings WHERE k IN ('cap_gb','cap_basis','public_page','public_token','public_style','public_hide','public_restrict','banner','banner_on')")
             c.commit()
             puts({"m_rx":0,"m_tx":0,"m_off":0})
             apply_banner(DEFAULT_BANNER)
@@ -2114,7 +2454,7 @@ def comp_accounts(c,comp):
     q={"xray":"proto IN ('vless','vmess','trojan')","wsbridge":"proto='ssh' AND transport='ws'","udpcustom":"proto='ssh' AND transport='udp'","vaydns":"transport='dns'","slowdns":"transport='slowdns'"}.get(comp)
     if not q:
         return 0
-    return c.execute("SELECT COUNT(*) n FROM accounts WHERE "+q).fetchone()["n"]
+    return c.execute("SELECT COUNT(*) n FROM accounts WHERE node='' AND ("+q+")").fetchone()["n"]
 @app.get("/api/components")
 @auth
 def comps_get():
@@ -2133,6 +2473,9 @@ def comps_get():
                 o["port"]=VAYDNS_PORT
                 o["server_ip"]=get("server_ip","")
                 o["info"]=vaydns_info()
+                o["transport"],o["resolver"],o["rtype"]=vaydns_client()
+                o["idle"],o["keepalive"],o["mtu"]=vaydns_adv()
+                o["defaults"]={"idle":VAYDNS_IDLE_DEF,"keepalive":VAYDNS_KEEP_DEF,"mtu":VAYDNS_MTU_DEF,"mtu_range":VAYDNS_MTU_RANGE}
             if k=="slowdns":
                 o["domain"]=slowdns_domain()
                 o["pubkey"]=slowdns_pub()
@@ -2167,15 +2510,56 @@ def combo_set():
 @auth
 def vaydns_config():
     d=request.get_json(silent=True) or {}
-    dom=str(d.get("domain","")).strip().lower()
-    if dom and not DOMAIN_RE.fullmatch(dom):
-        return err("bad_domain")
-    if dom and (dom in (get("domain",""),slowdns_domain(),panel_domain()) or (panel_domain() and panel_domain().endswith("."+dom))):
-        return err("domain_same")
     if not comp_installed("vaydns"):
         return err("not_found",404)
+    dom=None
+    if "domain" in d:
+        dom=str(d.get("domain","")).strip().lower()
+        if dom and not DOMAIN_RE.fullmatch(dom):
+            return err("bad_domain")
+        if dom and (dom in (get("domain",""),slowdns_domain(),panel_domain()) or (panel_domain() and panel_domain().endswith("."+dom))):
+            return err("domain_same")
+    tr=rs=rt=None
+    if "transport" in d:
+        tr=str(d.get("transport","")).strip().lower()
+        if tr not in VAYDNS_TRANSPORTS:
+            return err("bad_values")
+    if "resolver" in d:
+        rs=str(d.get("resolver","")).strip()
+    if "rtype" in d:
+        rt=str(d.get("rtype","")).strip().lower()
+        if rt and rt not in VAYDNS_RTYPES:
+            return err("bad_values")
+    idle=keep=mtu=None
+    if "idle" in d or "keepalive" in d:
+        idle=vaydns_int(d.get("idle",get("vaydns_idle","")),VAYDNS_IDLE_RANGE)
+        keep=vaydns_int(d.get("keepalive",get("vaydns_keepalive","")),VAYDNS_KEEP_RANGE)
+        if idle is None or keep is None:
+            return err("bad_values")
+        if not vaydns_timing_ok(idle,keep):
+            return err("bad_timing")
+    if "mtu" in d:
+        mtu=vaydns_int(d.get("mtu"),VAYDNS_MTU_RANGE)
+        if mtu is None:
+            return err("bad_mtu")
+    ntr=tr if tr is not None else get("vaydns_transport","udp")
+    nrs=rs if rs is not None else get("vaydns_resolver","")
+    if nrs and not vaydns_resolver_ok(ntr,nrs):
+        return err("bad_values")
     with LOCK:
-        put("vaydns_domain",dom)
+        if dom is not None:
+            put("vaydns_domain",dom)
+        if tr is not None:
+            put("vaydns_transport",tr)
+        if rs is not None:
+            put("vaydns_resolver",rs)
+        if rt is not None:
+            put("vaydns_rtype",rt)
+        if idle is not None:
+            put("vaydns_idle",str(idle) if idle else "")
+            put("vaydns_keepalive",str(keep) if keep else "")
+        if mtu is not None:
+            put("vaydns_mtu",str(mtu) if mtu else "")
         c=db()
         try:
             apply_components(c)
@@ -2229,12 +2613,19 @@ def lst():
     c=db()
     rows=[]
     for r in c.execute("SELECT * FROM accounts ORDER BY created DESC"):
-        o={k:r[k] for k in ("name","proto","status","manual","created","expires","quota","up","down","note","tls","transport","public")}
+        o={k:r[k] for k in ("name","proto","status","manual","created","expires","quota","up","down","note","tls","transport","public","monthly","node","creator")}
         cn=CONN.get(r["name"],{})
         o["conn"]=cn.get("n",0)
+        o["conn_x"]=conn_x(r["name"])
+        o["conn_mode"]=CONN_MODE[0]
         o["conn_limit"]=r["conn_limit"]
-        o["active"]=is_live(r["name"],r["proto"],r["status"],o["conn"])
+        o["active"]=is_live(r["name"],r["proto"],r["status"],cn.get("sess",0))
+        o["flow"]=is_flow(r["name"],r["proto"],o["active"])
         o["sp_up"],o["sp_down"]=speed_of(r["name"]) if o["active"] else (0,0)
+        if r["node"]:
+            lv=nodes.live_of(r["node"],r["name"])
+            o["conn"],o["conn_x"],o["active"],o["flow"]=(lv[0] if lv else 0),0,bool(lv),bool(lv and lv[4])
+            o["sp_up"],o["sp_down"]=(lv[2],lv[3]) if lv else (0,0)
         rows.append(o)
     c.close()
     return jsonify(rows)
@@ -2242,7 +2633,38 @@ def dns_head():
     td=vaydns_domain()
     pub=vaydns_pub()
     ip=get("server_ip","") or host()
-    return [{"k":"dns_domain","value":td or "-","rows":1},{"k":"dns_pubkey","value":pub or "-","rows":2},{"k":"dns_cmd","value":"vaydns-client -udp %s:%d -pubkey %s -domain %s -listen 127.0.0.1:%d"%(ip,VAYDNS_PORT,pub or "PUBKEY",td or "DOMAIN",VAYDNS_LOCAL),"rows":4}]
+    fl,rs,rt=vaydns_client_args(ip)
+    cmd="vaydns-client %s %s -pubkey %s -domain %s%s%s -listen 127.0.0.1:%d"%(fl,rs,pub or "PUBKEY",td or "DOMAIN"," -record-type "+rt if rt else "",vaydns_client_flags(),VAYDNS_LOCAL)
+    return [{"k":"dns_domain","value":td or "-","rows":1},{"k":"dns_pubkey","value":pub or "-","rows":2},{"k":"dns_cmd","value":cmd,"rows":4}]
+def app_link(n,s,host,port,tail,q=""):
+    """Link the Isile app imports (LinkParser.fromSsh): ssh://user:pass@host:port?query#name"""
+    return "ssh://%s:%s@%s:%d%s#%s"%(quote(n,safe=""),quote(s,safe=""),host,port,"?"+q if q else "",quote(n+tail,safe=""))
+IPV4_RE=re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+def slowdns_isile(n,s):
+    """ssh://user:pass@tunnel-domain:22?dns=slowdns&resolver=SERVER_IP:53&pubkey=.. (the SlowDNS resolver must be an IPv4 address)"""
+    td=slowdns_domain()
+    pub=slowdns_pub()
+    ip=get("server_ip","") or host()
+    if not (td and pub and IPV4_RE.fullmatch(ip or "")):
+        return None
+    return app_link(n,s,td,22,"-SlowDNS","dns=slowdns&resolver=%s:%d&pubkey=%s"%(ip,VAYDNS_PORT,pub))
+def dns_isile(n,s):
+    """Link the Isile app imports: ssh://user:pass@tunnel-domain:22?dns=vaydns&transport=..&resolver=..&pubkey=..&rtype=.."""
+    td=vaydns_domain()
+    pub=vaydns_pub()
+    if not (td and pub):
+        return None
+    ip=get("server_ip","") or host()
+    fl,rs,rt=vaydns_client_args(ip)
+    q="dns=vaydns&transport=%s&resolver=%s&pubkey=%s"%(fl[1:],quote(rs,safe=""),pub)
+    if rt:
+        q+="&rtype="+rt
+    idle,keep,_=vaydns_adv()
+    if idle:
+        q+="&idle=%d"%idle
+    if keep:
+        q+="&keepalive=%d"%keep
+    return app_link(n,s,td,22,"-VayDNS",q)
 def slowdns_head():
     td=slowdns_domain()
     pub=slowdns_pub()
@@ -2259,6 +2681,8 @@ def info(name):
     c.close()
     if not r:
         return err("not_found",404)
+    if r["node"]:
+        return nodes.remote_info(r)
     dom=host()
     t_on=tls_on()
     s=r["secret"]
@@ -2271,29 +2695,41 @@ def info(name):
         items=[{"k":"udp_addr","value":"%s:%d@%s:%s"%(dom,up,n,s),"rows":2},{"k":"udp_port","value":str(up),"rows":1},{"k":"user","value":n,"rows":1},{"k":"pass","value":s,"rows":1}]
     elif p=="ssh" and r["transport"]=="dns":
         items=dns_head()
+        il=dns_isile(n,s)
+        if il:
+            items.append({"k":"app_link","value":il,"rows":3})
         items.append({"k":"dns_ssh","value":"127.0.0.1:%d@%s:%s"%(VAYDNS_LOCAL,n,s),"rows":2})
         if t_on:
             items.append({"k":"sni","value":dom,"rows":1})
         items+=[{"k":"user","value":n,"rows":1},{"k":"pass","value":s,"rows":1}]
     elif p=="ssh" and r["transport"]=="slowdns":
         items=slowdns_head()
+        il=slowdns_isile(n,s)
+        if il:
+            items.append({"k":"app_link","value":il,"rows":3})
         items.append({"k":"sdns_ssh","value":"127.0.0.1:%d@%s:%s"%(SLOWDNS_LOCAL,n,s),"rows":2})
         if t_on:
             items.append({"k":"sni","value":dom,"rows":1})
         items+=[{"k":"user","value":n,"rows":1},{"k":"pass","value":s,"rows":1}]
     elif p=="ssh" and r["transport"]=="direct":
-        items=[{"k":"direct_addr","value":"%s:%d@%s:%s"%(dom,ssh_port(),n,s),"rows":2},{"k":"user","value":n,"rows":1},{"k":"pass","value":s,"rows":1}]
+        sp=ssh_port()
+        items=[{"k":"direct_addr","value":"%s:%d@%s:%s"%(dom,sp,n,s),"rows":2},{"k":"app_link","value":app_link(n,s,dom,sp,"-Direct"),"rows":2},{"k":"user","value":n,"rows":1},{"k":"pass","value":s,"rows":1}]
     elif p=="ssh" and r["transport"]=="ssl":
         if t_on:
             items.append({"k":"ssl_tls","value":"%s:443@%s:%s"%(dom,n,s),"rows":2})
+            items.append({"k":"app_link","value":app_link(n,s,dom,443,"-SSL","tls=1&sni="+dom),"rows":2})
             items.append({"k":"sni","value":dom,"rows":1})
         items+=[{"k":"user","value":n,"rows":1},{"k":"pass","value":s,"rows":1}]
     elif p=="ssh":
         items=[{"k":"payload","value":"GET / HTTP/1.1[crlf]Host: %s[crlf]Upgrade: websocket[crlf][crlf]"%dom,"rows":3},{"k":"user","value":n,"rows":1},{"k":"pass","value":s,"rows":1}]
+        apps=[]
         if r["tls"] in ("plain","both"):
             items.insert(0,{"k":"ssh_plain","value":"%s:80@%s:%s"%(dom,n,s),"rows":2})
+            apps.append({"k":"app_link_plain","value":app_link(n,s,dom,80,"-WS-80","ws=1&host="+dom),"rows":2})
         if t_on and r["tls"] in ("tls","both"):
             items.insert(0,{"k":"ssh_tls","value":"%s:443@%s:%s"%(dom,n,s),"rows":2})
+            apps.insert(0,{"k":"app_link_tls","value":app_link(n,s,dom,443,"-WS-TLS","ws=1&host=%s&tls=1&sni=%s"%(dom,dom)),"rows":2})
+        items[len(apps):len(apps)]=apps
     else:
         dns=r["transport"]=="dns"
         if dns:
@@ -2326,12 +2762,13 @@ def info(name):
             items.append({"k":"grpc_service","value":p+"-grpc","rows":1})
         if r["transport"]=="xhttp":
             items.append({"k":"xhttp_path","value":"/"+p+"-xhttp","rows":1})
+    items+=apisub.info_items(r)
     if public_on() or r["public"]:
         items.insert(0,{"k":"page","value":page_url(r["ptoken"] if token_mode() else n),"rows":1})
     cn=CONN.get(n,{})
-    act=is_live(n,r["proto"],r["status"],cn.get("n",0))
+    act=is_live(n,r["proto"],r["status"],cn.get("sess",0))
     spu,spd=speed_of(n) if act else (0,0)
-    return jsonify(conn=cn.get("n",0),conn_limit=r["conn_limit"],items=items,active=act,sp_up=spu,sp_down=spd,status=r["status"],up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],proto=p,transport=r["transport"],tls=r["tls"],tls_on=t_on,host=dom,server_ip=get("server_ip",""),note=r["note"],dns_ok=bool(slowdns_domain() and slowdns_pub()) if r["transport"]=="slowdns" else bool(vaydns_domain() and vaydns_pub()))
+    return jsonify(flow=is_flow(n,r["proto"],act),conn=cn.get("n",0),conn_x=conn_x(n),conn_ips=cn.get("ip_list",[]),conn_by=cn.get("by",{}),conn_hw=cn.get("hwl",[]),conn_mode=CONN_MODE[0],conn_limit=r["conn_limit"],items=items,active=act,sp_up=spu,sp_down=spd,status=r["status"],up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],proto=p,transport=r["transport"],tls=r["tls"],tls_on=t_on,host=dom,server_ip=get("server_ip",""),note=r["note"],dns_ok=bool(slowdns_domain() and slowdns_pub()) if r["transport"]=="slowdns" else bool(vaydns_domain() and vaydns_pub()))
 def parse_common(d,creating):
     try:
         out={}
@@ -2356,6 +2793,8 @@ def parse_common(d,creating):
             if not 0<=cl<=CONN_MAX:
                 return None
             out["conn_limit"]=cl
+        if creating or "monthly" in d:
+            out["monthly"]=1 if d.get("monthly") else 0
         return out
     except (TypeError,ValueError):
         return None
@@ -2371,6 +2810,13 @@ def create():
         return err("bad_name")
     if name in RESERVED:
         return err("name_reserved")
+    creator=str(d.get("_creator") or "")   # the bot sets it to the Telegram admin who creates the account
+    if not re.fullmatch(r"[a-z][a-z0-9_]{4,31}",creator):
+        creator=""
+    nid=str(d.get("node") or "").strip()
+    if nid and not nodes.usable(nid):
+        return err("bad_node")
+    t_on=nodes.tls_on(nid) if nid else tls_on()
     pc=parse_common(d,True)
     if pc is None:
         return err("bad_values")
@@ -2386,7 +2832,7 @@ def create():
         return err("bad_values")
     if proto!="ssh" and transport=="slowdns":
         return err("bad_values")
-    if proto!="ssh":
+    elif proto!="ssh":
         transport=transport if transport in ("grpc","xhttp","dns") else "ws"
     elif transport in ("grpc","xhttp"):
         return err("bad_values")
@@ -2394,9 +2840,9 @@ def create():
         tls="plain"
     elif transport=="ssl":
         tls="tls"
-        if not tls_on():
+        if not t_on:
             return err("combo_disabled",400,"sshssl:tls")
-    dk=keys_denied(acct_keys(proto,transport,tls))
+    dk=nodes.keys_denied(nid,acct_keys(proto,transport,tls)) if nid else keys_denied(acct_keys(proto,transport,tls))
     if dk:
         return err("combo_disabled",400,dk)
     sec=str(d.get("secret") or "").strip()
@@ -2416,7 +2862,7 @@ def create():
             if c.execute("SELECT 1 FROM accounts WHERE name=?",(name,)).fetchone():
                 return err("name_taken")
             uid=None
-            if proto=="ssh":
+            if proto=="ssh" and not nid:
                 if sysuser_exists(name):
                     return err("name_reserved")
                 try:
@@ -2425,10 +2871,12 @@ def create():
                 except RuntimeError as e:
                     return err("system",400,str(e))
             now=int(time.time())
-            c.execute("INSERT INTO accounts(name,proto,secret,uid,created,expires,quota,note,status,tls,transport,conn_limit,public,ptoken) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?)",(name,proto,sec,uid,now,pc["expires"],pc["quota"],note,tls,transport,pc["conn_limit"],pub,new_token()))
+            c.execute("INSERT INTO accounts(name,proto,secret,uid,created,expires,quota,note,status,tls,transport,conn_limit,public,ptoken,monthly,mkey,node,creator) VALUES(?,?,?,?,?,?,?,?,'active',?,?,?,?,?,?,?,?,?)",(name,proto,sec,uid,now,pc["expires"],pc["quota"],note,tls,transport,pc["conn_limit"],pub,new_token(),pc.get("monthly",0),month_key() if pc.get("monthly") else "",nid,creator))
             c.commit()
-            audit("account-create","%s %s"%(name,proto))
-            if proto=="ssh":
+            audit("account-create","%s %s%s"%(name,proto,(" node="+nid) if nid else ""))
+            if nid:
+                pass
+            elif proto=="ssh":
                 collect(c)
                 nft_apply(c)
             else:
@@ -2446,7 +2894,8 @@ def edit(name):
             r=c.execute("SELECT * FROM accounts WHERE name=?",(name,)).fetchone()
             if not r:
                 return err("not_found",404)
-            collect(c)
+            if not r["node"]:
+                collect(c)
             sets={}
             sec=None
             if d.get("regen"):
@@ -2470,6 +2919,9 @@ def edit(name):
                 sets["quota"]=pc["quota"]
             if "conn_limit" in pc and r["proto"]=="ssh":
                 sets["conn_limit"]=pc["conn_limit"]
+            if "monthly" in pc and pc["monthly"]!=r["monthly"]:
+                sets["monthly"]=pc["monthly"]
+                sets["mkey"]=month_key() if pc["monthly"] else ""
             if d.get("tls"):
                 if d["tls"] not in ("tls","plain","both"):
                     return err("bad_values")
@@ -2484,11 +2936,11 @@ def edit(name):
                 sets["tls"]="plain"
             elif r["proto"]=="ssh" and ntr=="ssl":
                 sets["tls"]="tls"
-                if ntr!=r["transport"] and not tls_on():
+                if ntr!=r["transport"] and not (nodes.tls_on(r["node"]) if r["node"] else tls_on()):
                     return err("combo_disabled",400,"sshssl:tls")
             ntls=sets.get("tls",r["tls"])
             if (ntls,ntr)!=(r["tls"],r["transport"]):
-                dk=keys_denied(acct_keys(r["proto"],ntr,ntls))
+                dk=nodes.keys_denied(r["node"],acct_keys(r["proto"],ntr,ntls)) if r["node"] else keys_denied(acct_keys(r["proto"],ntr,ntls))
                 if dk:
                     return err("combo_disabled",400,dk)
             if "note" in d:
@@ -2500,12 +2952,14 @@ def edit(name):
             if d.get("reset"):
                 sets["up"]=0
                 sets["down"]=0
+                sets["ctr"]=r["ctr"]+1
             if sets:
+                sets["rev"]=r["rev"]+1
                 c.execute("UPDATE accounts SET "+",".join(k+"=?" for k in sets)+" WHERE name=?",list(sets.values())+[name])
                 c.commit()
             if sets:
-                audit("account-edit","%s %s"%(name,",".join(k for k in sorted(sets) if k not in ("up","down"))))
-            if sec and r["proto"]=="ssh":
+                audit("account-edit","%s %s"%(name,",".join(k for k in sorted(sets) if k not in ("up","down","mkey","rev","ctr"))))
+            if sec and r["proto"]=="ssh" and not r["node"]:
                 ssh_pass(name,sec)
             reconcile(c)
         finally:
@@ -2520,13 +2974,19 @@ def delete(name):
             r=c.execute("SELECT * FROM accounts WHERE name=?",(name,)).fetchone()
             if not r:
                 return err("not_found",404)
-            collect(c)
-            if r["proto"]=="ssh":
+            rem=bool(r["node"])
+            if not rem:
+                collect(c)
+            if r["proto"]=="ssh" and not rem:
                 ssh_del(name)
             c.execute("DELETE FROM accounts WHERE name=?",(name,))
+            c.execute("DELETE FROM node_links WHERE name=?",(name,))
+            apisub.on_delete(c,name)
             c.commit()
             audit("account-delete",name)
-            if r["proto"]=="ssh":
+            if rem:
+                pass
+            elif r["proto"]=="ssh":
                 nft_apply(c)
             else:
                 xray_sync(c)
@@ -2563,22 +3023,163 @@ def server_cc():
         GEO[1]=True
         threading.Thread(target=geo_job,args=(ip,),daemon=True).start()
     return ""
+def hwid_limited(ip):
+    now=time.time()
+    if len(HW_RATE)>5000:
+        for k in [k for k,v in HW_RATE.items() if now-v[1]>60]:
+            HW_RATE.pop(k,None)
+        if len(HW_RATE)>5000:
+            HW_RATE.clear()
+    if len(HW_BAD)>5000:
+        for k in [k for k,v in HW_BAD.items() if now-v[1]>600]:
+            HW_BAD.pop(k,None)
+        if len(HW_BAD)>5000:
+            HW_BAD.clear()
+    r=HW_RATE.get(ip)
+    if not r or now-r[1]>60:
+        r=HW_RATE[ip]=[0,now]
+    r[0]+=1
+    b=HW_BAD.get(ip)
+    return r[0]>600 or bool(b and b[0]>=20 and now-b[1]<600)
+def hwid_bad(ip):
+    now=time.time()
+    b=HW_BAD.get(ip)
+    if not b or now-b[1]>600:
+        b=HW_BAD[ip]=[0,now]
+    b[0]+=1
+@app.route("/api/hwid",methods=["GET","POST"])
+def hwid_beat():
+    """Device beacon of the owner's own app: u=account name (optional for V2Ray, found from k), h=device id, and either k=account secret or sig+ts
+    (sig = hex HMAC-SHA256 keyed by the secret over "u|h|ts", ts = unix seconds); bye=1 reports a disconnect."""
+    ip=client_ip()
+    if hwid_limited(ip):
+        return err("too_many",429)
+    d=request.get_json(silent=True)
+    d=d if isinstance(d,dict) else {}
+    g=lambda k:str(d.get(k) if d.get(k) is not None else request.values.get(k,"")).strip()
+    u,h=g("u"),g("h")
+    if (u and not RE_UNAME.fullmatch(u)) or not HW_RE.fullmatch(h):
+        hwid_bad(ip)
+        return err("bad_request",400)
+    c=db()
+    try:
+        if u:
+            r=c.execute("SELECT name,proto,secret,status,transport FROM accounts WHERE name=?",(u,)).fetchone()
+        else:
+            # V2Ray apps do not know the account name: the UUID / password identifies it (k only, no signature)
+            rs=c.execute("SELECT name,proto,secret,status,transport FROM accounts WHERE secret=? AND proto IN ('vless','vmess','trojan')",(g("k"),)).fetchall() if g("k") else []
+            r=rs[0] if len(rs)==1 else None
+            u=r["name"] if r else ""
+    finally:
+        c.close()
+    ok=False
+    if r:
+        k,sig,ts=g("k"),g("sig"),g("ts")
+        if k:
+            ok=hmac.compare_digest(k.encode(),r["secret"].encode())
+        elif sig and ts.isdigit() and abs(time.time()-int(ts))<=300:
+            want=hmac.new(r["secret"].encode(),("%s|%s|%s"%(u,h,ts)).encode(),"sha256").hexdigest()
+            ok=hmac.compare_digest(sig.lower().encode(),want.encode())
+    if not ok:
+        hwid_bad(ip)
+        return err("denied",403)
+    if r["status"]!="active":
+        return err("inactive",403)
+    if r["proto"]=="ssh" and r["transport"]=="udp":
+        return jsonify(ok=True,counted=False,ttl=HW_TTL)
+    now=time.time()
+    with HW_LOCK:
+        t=HW.setdefault(u,{})
+        if g("bye") in ("1","true"):
+            t.pop(h,None)
+        else:
+            v=t.get(h)
+            if v and now-v[1]<=HW_TTL*4:
+                v[1],v[2],v[3]=now,ip,v[3]+1
+            else:
+                if len(t)>=HW_MAX:
+                    t.pop(min(t,key=lambda x:t[x][1]),None)
+                t[h]=[now,now,ip,1]
+    resp=jsonify(ok=True,counted=CONN_MODE[0]=="hwid",ttl=HW_TTL)
+    resp.headers["Cache-Control"]="no-store"
+    return resp
 @app.get("/api/public/<name>")
 def public_api(name):
     r=public_row(name)
     if not r:
         return err("not_found",404)
     name=r["name"]
+    vis=pub_visible(r)
     cn=CONN.get(name,{})
-    act=is_live(name,r["proto"],r["status"],cn.get("n",0))
-    spu,spd=speed_of(name) if act else (0,0)
-    return jsonify(conn=cn.get("n",0),conn_limit=r["conn_limit"],name=r["name"],proto=r["proto"],transport=r["transport"],tls=r["tls"],status=r["status"],active=act,up=r["up"],down=r["down"],quota=r["quota"],created=r["created"],expires=r["expires"],sp_up=spu,sp_down=spd,now=int(time.time()),cc=server_cc())
+    act=is_live(name,r["proto"],r["status"],cn.get("sess",0))
+    now=int(time.time())
+    used=r["up"]+r["down"]
+    o={"style":pub_style(),"fields":vis,"now":now}
+    if "name" in vis:
+        o["name"]=name
+    def has(*k):
+        return any(x in vis for x in k)
+    if "status" in vis:
+        o["status"]=r["status"]
+    if "conn" in vis:
+        o["active"]=act
+        o["flow"]=is_flow(name,r["proto"],act)
+    if has("left"):
+        o["left"]=max(0,r["expires"]-now) if r["expires"] else None
+        o["span"]=max(0,r["expires"]-r["created"]) if r["expires"] else None
+    if "expires" in vis:
+        o["expires"]=r["expires"]
+    if "created" in vis:
+        o["created"]=r["created"]
+    if "used" in vis:
+        o["used"]=used
+    if "limit" in vis:
+        o["quota"]=r["quota"]
+    if "remaining" in vis:
+        o["rem"]=max(0,r["quota"]-used) if r["quota"] else -1
+    if "percent" in vis:
+        o["pct"]=round(used/r["quota"]*100,1) if r["quota"] else -1
+    if "updown" in vis:
+        o["up"]=r["up"]
+        o["down"]=r["down"]
+    if "speed" in vis:
+        spu,spd=speed_of(name) if act else (0,0)
+        o["sp_up"]=spu
+        o["sp_down"]=spd
+    if has("dev_limit","dev_active"):
+        o["counted"]=r["proto"]=="ssh" or CONN_MODE[0]=="hwid"
+        if "dev_limit" in vis:
+            o["conn_limit"]=r["conn_limit"]
+        if "dev_active" in vis:
+            o["conn"]=cn.get("n",0)
+    if "via" in vis:
+        o["via"]={"proto":r["proto"],"transport":r["transport"],"tls":r["tls"]} if is_live(name,r["proto"],r["status"],cn.get("sess",0)) else None
+    if "seen" in vis:
+        o["seen"]=now if act else last_seen(name)
+    if "protocol" in vis:
+        o["protocol"]={"proto":r["proto"],"transport":r["transport"],"tls":r["tls"]}
+    if "server" in vis:
+        try:
+            prof=nodes.profile(r["node"]) if r["node"] else None
+        except (KeyError,IndexError):
+            prof=None
+        o["server"]=(prof or {}).get("host") or host()
+    if "location" in vis:
+        o["cc"]=server_cc()
+    return jsonify(o)
 @app.get("/<name>")
 def public_page(name):
     name=name.lower()
+    res=apisub.handle(name)  # API and subscription links share the /<hash> form
+    if res is not None:
+        return res
     if name in RESERVED or not public_row(name):
         return "Not found",404
     return render_template("public.html",name=name,version=VERSION,tz=panel_tz())
+apisub.setup(globals())
+tgbot.setup(globals())
+nodes.setup(globals())
+applink.setup(globals())
 def main():
     cmd=sys.argv[1] if len(sys.argv)>1 else "serve"
     init_db()
@@ -2602,6 +3203,10 @@ def main():
             put("admin_hash",generate_password_hash(os.environ["VPN_ADMIN_PASS"]))
         if os.environ.get("VPN_ADMIN_USER") or os.environ.get("VPN_ADMIN_PASS"):
             rotate_sessions()
+        return
+    if cmd=="applink-off":
+        put("applink_on","0")
+        audit("applink-disabled-terminal")
         return
     if cmd=="rm2fa":
         c=db()
@@ -2649,6 +3254,8 @@ def main():
             sys.exit(1)
         audit("system-reset-terminal")
         return
+    if cmd=="node-join":
+        sys.exit(nodes.join_cli())
     if cmd=="setselfsigned":
         put("selfsigned","1")
         return
@@ -2692,7 +3299,11 @@ def main():
     threading.Thread(target=worker,daemon=True).start()
     threading.Thread(target=conn_worker,daemon=True).start()
     threading.Thread(target=udp_follow,daemon=True).start()
+    if get("node_mode")=="1":
+        nodes.start_agent()
+    else:
+        tgbot.start()
     from waitress import serve
-    serve(app,host="127.0.0.1",port=8000,threads=8)
+    serve(app,host="127.0.0.1",port=8000,threads=16)
 if __name__=="__main__":
     main()

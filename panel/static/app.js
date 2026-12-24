@@ -9,6 +9,12 @@ const THEMES=[['blue','#6366f1','#06b6d4'],['red','#dc2626','#fb7185'],['green',
 const setTheme=(v,i)=>{try{localStorage.setItem('theme',v);localStorage.setItem('inv',i?'1':'0')}catch(e){}const d=document.documentElement;d.dataset.theme=v;if(i)d.dataset.inv='1';else delete d.dataset.inv};
 const INVSW={blue:['#503bdc','#20319e'],red:['#a8291b','#7b1728'],green:['#186546','#134925'],purple:['#8229bd','#4b2595'],cyan:['#125f85','#0c464a'],orange:['#c35b00','#9c3900'],pink:['#a92346','#741b4b'],gold:['#917600','#745300'],navy:['#2645df','#153f76'],teal:['#126367','#0f483b'],lime:['#518700','#456200'],fuchsia:['#982494','#632077'],wine:['#ac212f','#771a3c'],coffee:['#70542a','#5a3725'],slate:['#495882','#31414f']};
 const pk=a=>a.proto==='ssh'?(a.transport==='ssl'?'sshssl':a.transport==='direct'?'sshdirect':a.transport==='udp'?'sshudp':a.transport==='dns'?'sshdns':a.transport==='slowdns'?'sshslowdns':'sshws'):a.proto;
+const TN={ws:'WS',grpc:'gRPC',xhttp:'XHTTP',dns:'VayDNS'};
+// A combination (protocol + transport) is what an account really is: Trojan WS, VLESS gRPC and VLESS XHTTP are different things
+const ck=a=>a.proto==='ssh'?pk(a):a.proto+':'+(a.transport||'ws');
+const cn=a=>a.proto==='ssh'?PM[pk(a)].n:PM[a.proto].n+' '+(TN[a.transport]||'WS');
+const CKO=[...Object.keys(PM).filter(k=>k.startsWith('ssh')),...['vless','vmess','trojan'].flatMap(p=>['ws','grpc','xhttp','dns'].map(m=>p+':'+m))];
+const ckMeta=k=>{if(k.includes(':')){const[p,m]=k.split(':');return{i:PM[p].i,n:PM[p].n+' '+(TN[m]||m),p}}return{i:PM[k].i,n:PM[k].n,p:k}};
 const SIC={ok:'circle-check',off:'circle-minus',bad:'circle-xmark',warn:'triangle-exclamation'};
 const SC={active:'ok',disabled:'off',expired:'bad',limit:'warn'};
 const el=(t,a={},...k)=>{const e=document.createElement(t);for(const[x,v]of Object.entries(a)){if(x==='class')e.className=v;else if(x.startsWith('on'))e.addEventListener(x.slice(2),v);else if(v!==false&&v!=null)e.setAttribute(x,v===true?'':v)}for(const c of k.flat()){if(c==null||c===false)continue;e.append(c instanceof Node?c:document.createTextNode(String(c)))}return e};
@@ -20,6 +26,7 @@ const upt=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floo
 const rnd=n=>{const c='abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789',a=new Uint32Array(n);crypto.getRandomValues(a);return Array.from(a,x=>c[x%c.length]).join('')};
 const toast=m=>{const x=el('div',{class:'toast',popover:'manual'},m);document.body.append(x);try{x.showPopover()}catch(e){}setTimeout(()=>x.remove(),3500)};
 const terr=e=>{if(e.message==='unauthorized')return;const k='e_'+e.message;const m=tx(k);toast(m!==k?m+(e.detail?': '+e.detail:''):(e.detail||e.message))};
+let ADV_DNS=false;
 const field=(l,i,h)=>el('label',{class:'f'},el('span',{},l),i,h?el('small',{class:'muted'},h):null);
 const kv=(l,v,x)=>el('div',{class:'kv'},el('span',{},l),x?el('div',{class:'kv-v'},x,el('b',{class:'ltr'},v)):el('b',{class:'ltr'},v));
 const SI={active:'circle-check',disabled:'ban',expired:'circle-xmark',limit:'triangle-exclamation'};
@@ -123,9 +130,10 @@ return{el:wrap,set:d=>setCur(d),get:()=>{const v=input.value.trim();if(!v)return
 const dchips=(vals,f)=>el('div',{class:'chips'},...vals.map(n=>el('button',{type:'button',class:'chip',onclick:()=>{if(!n){f.set(null);return}const d=W(Date.now());d.setUTCSeconds(0,0);d.setUTCDate(d.getUTCDate()+n);f.set(d)}},n===0?ic('infinity'):t('d_short',n))));
 const chips=(vals,input)=>el('div',{class:'chips'},...vals.map(v=>el('button',{type:'button',class:'chip',onclick:()=>{input.value=v}},v===0?ic('infinity'):v)));
 const meter=(p,c='')=>{const i=el('i');i.style.width=Math.max(0,Math.min(100,p))+'%';return el('div',{class:'meter '+c},i)};
-const liveDot=on=>el('span',{class:'dot'+(on?' live':''),title:t(on?'live_on':'live_off')});
+const liveDot=(on,flow)=>el('span',{class:'dot'+(on?' live':''),title:t(on?(flow===false?'live_idle':'live_on'):'live_off')});
 const connPill=a=>{const L=a.conn_limit;return el('span',{class:'pill ltr '+(a.conn>0?(L&&a.conn>=L?'warn':'ok'):'off')},ic('plug'),a.conn+' / '+(L||'∞'))};
 const badge=p=>el('span',{class:'pb p-'+p},ic(PM[p].i),PM[p].n);
+const badgeOf=a=>el('span',{class:'pb p-'+pk(a)},ic(PM[pk(a)].i),cn(a));
 const sw=(on,f)=>{const b=el('button',{type:'button',class:'sw'+(on?' on':''),role:'switch','aria-checked':String(!!on),onclick:()=>{on=!on;b.classList.toggle('on',on);b.setAttribute('aria-checked',String(on));f(on)}},el('i'));return b};
 const pill=(c,l)=>el('span',{class:'pill '+c},l);
 function ask(msg,okLabel,onOk,o={}){
@@ -151,14 +159,19 @@ setTimeout(loop,2500)
 };
 setTimeout(loop,3000)
 }
-function spark(v,cls,max){const svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox','0 0 100 32');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','spark '+cls);if(v.length<2)return svg;const mx=max||Math.max(...v,1e-9);const pts=v.map((y,i)=>(i/(v.length-1)*100).toFixed(1)+','+(30-(Math.min(y,mx)/mx)*26).toFixed(1)).join(' ');const a=document.createElementNS(NS,'polygon');a.setAttribute('points','0,32 '+pts+' 100,32');a.setAttribute('class','sa');const l=document.createElementNS(NS,'polyline');l.setAttribute('points',pts);l.setAttribute('class','sl');svg.append(a,l);return svg}
+let SPK=0;
+function curve(P){let d='M'+P[0][0].toFixed(1)+','+P[0][1].toFixed(1);for(let i=0;i<P.length-1;i++){const p0=P[i-1]||P[i],p1=P[i],p2=P[i+1],p3=P[i+2]||p2;const c=y=>Math.max(2,Math.min(30,y));d+=' C'+(p1[0]+(p2[0]-p0[0])/6).toFixed(1)+','+c(p1[1]+(p2[1]-p0[1])/6).toFixed(1)+' '+(p2[0]-(p3[0]-p1[0])/6).toFixed(1)+','+c(p2[1]-(p3[1]-p1[1])/6).toFixed(1)+' '+p2[0].toFixed(1)+','+p2[1].toFixed(1)}return d}
+function spark(v,cls,max,v2){const svg=document.createElementNS(NS,'svg');svg.setAttribute('viewBox','0 0 100 32');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','spark '+cls);if(v.length<2)return svg;const mx=max||Math.max(...v,...(v2||[]),1e-9);const pts=a=>a.map((y,i)=>[i/(a.length-1)*100,30-(Math.min(y,mx)/mx)*26]);const P=pts(v);const id='sg'+(++SPK);
+const df=document.createElementNS(NS,'defs');df.innerHTML='<linearGradient id="'+id+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".38"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient>';
+const line=curve(P);const a=document.createElementNS(NS,'path');a.setAttribute('d',line+' L100,32 L0,32 Z');a.setAttribute('fill','url(#'+id+')');a.setAttribute('class','sa');const l=document.createElementNS(NS,'path');l.setAttribute('d',line);l.setAttribute('class','sl');if(v2&&v2.length>1){const l2=document.createElementNS(NS,'path');l2.setAttribute('d',curve(pts(v2)));l2.setAttribute('class','sl sl2');svg.append(df,l2,a,l)}else svg.append(df,a,l);return svg}
 const tile=(icon,col,title,value,sub,extra)=>el('div',{class:'tile'},el('div',{class:'tile-h'},el('span',{class:'ico '+col},ic(icon)),el('span',{class:'tile-t'},title)),el('div',{class:'tile-v'},value),sub?el('div',{class:'muted tile-s'},sub):null,extra);
 const panel=(icon,title,...k)=>el('section',{class:'panel'},el('h3',{class:'panel-h'},ic(icon),title),...k);
+const sec=(icon,title,...k)=>el('section',{class:'sec'},el('h3',{class:'sec-h'},ic(icon),title),...k);
 let ACC=[],S=null,PREV=null,PAGE='dashboard',BUSY=false;
 const H={cpu:[],ram:[],rx:[],tx:[]};
 const F={q:'',p:'',s:''};
 const push=(a,v)=>{a.push(v);if(a.length>60)a.shift()};
-async function loadAcc(){ACC=await api('GET','/api/accounts')}
+async function loadAcc(){ACC=await api('GET','/api/accounts');await loadNodes()}
 async function loadStats(){const s=await api('GET','/api/stats');if(PREV&&s.ts>PREV.ts){const d=s.ts-PREV.ts;push(H.rx,Math.max(0,(s.net_rx-PREV.net_rx)/d));push(H.tx,Math.max(0,(s.net_tx-PREV.net_tx)/d))}push(H.cpu,s.cpu);push(H.ram,s.mem_total?s.mem_used/s.mem_total*100:0);PREV=s;S=s}
 const TR={open:false,mode:'both',sel:null,el:null,days:null,upd:null};
 try{const m=localStorage.getItem('trmode');if(m==='down'||m==='up'||m==='both')TR.mode=m}catch(e){}
@@ -260,20 +273,21 @@ const row1=el('div',{class:'grid'},
 tile('microchip','c1',t('d_cpu'),s.cpu.toFixed(1)+'%',t('d_cores',s.cores)+' · '+t('d_load')+' '+s.load[0].toFixed(2),[spark(H.cpu,'s1',100),coresGrid(s)]),
 tile('memory','c2',t('d_ram'),ramP.toFixed(1)+'%',bytes(s.mem_used)+' / '+bytes(s.mem_total),spark(H.ram,'s2',100)),
 tile('hard-drive','c3',t('d_disk'),diskP.toFixed(1)+'%',bytes(s.disk_used)+' / '+bytes(s.disk_total),meter(diskP,diskP>90?'bad':'')),
-tile('network-wired','c4',t('d_net'),el('span',{class:'ltr'},'↓ '+speed(rx)),'↑ '+speed(tx),spark(H.rx,'s4')),
+tile('network-wired','c4',t('d_net'),el('span',{class:'ltr'},'↓ '+speed(rx)),'↑ '+speed(tx),spark(H.rx,'s4',0,H.tx)),
 portsTile(s.ports||[]));
 const trf=trafficTile(s);
 const row2=el('div',{class:'grid'},
-tile('users','c5',t('d_accounts'),A.length,t('d_active_n',act)+' · '+t('d_conn_n',A.reduce((x,a)=>x+(a.conn||0),0))),
+tile('users','c5',t('d_accounts'),A.length,t('d_active_n',act)+' · '+t('d_conn_n',s.conn_total?s.conn_total.n:A.reduce((x,a)=>x+(a.conn||0),0))),
 tile('chart-line','c7',t('d_traffic'),bytes(up+dn),'↑ '+bytes(up)+' · ↓ '+bytes(dn)),
 tile('clock','c8',t('d_uptime'),upt(s.uptime),t('d_load')+' '+s.load.map(x=>x.toFixed(2)).join(' / ')));
 const tot=Math.max(1,up+dn);
-const byp=el('div',{class:'list'},...Object.keys(PM).map(p=>{const l=A.filter(a=>pk(a)===p);const tr=l.reduce((x,a)=>x+a.up+a.down,0);return el('div',{class:'li'},el('div',{class:'li-h'},badge(p),el('b',{},l.length),el('span',{class:'muted'},bytes(tr))),meter(tr/tot*100,'m-'+p))}));
+const present=[...CKO,...[...new Set(A.map(ck))].filter(k=>!CKO.includes(k))].filter(k=>A.some(a=>ck(a)===k));
+const byp=el('div',{class:'list'},...(present.length?present.map(k=>{const l=A.filter(a=>ck(a)===k),m=ckMeta(k);const tr=l.reduce((x,a)=>x+a.up+a.down,0);return el('div',{class:'li'},el('div',{class:'li-h'},el('span',{class:'pb p-'+m.p},ic(m.i),m.n),el('b',{},l.length),el('span',{class:'muted'},bytes(tr))),meter(tot?tr/tot*100:0,'m-'+m.p))}):[el('div',{class:'empty'},t('d_none'))]));
 const top=[...A].sort((a,b)=>b.up+b.down-a.up-a.down).slice(0,5).filter(a=>a.up+a.down>0);
-const topL=el('div',{class:'list'},...(top.length?top.map(a=>el('div',{class:'li'},el('div',{class:'li-h'},badge(pk(a)),el('b',{},a.name),el('span',{class:'muted'},bytes(a.up+a.down))),meter((a.up+a.down)/(top[0].up+top[0].down)*100,'m-'+pk(a)))):[el('div',{class:'empty'},t('d_none'))]));
+const topL=el('div',{class:'list'},...(top.length?top.map(a=>el('div',{class:'li'},el('div',{class:'li-h'},badgeOf(a),el('b',{},a.name),el('span',{class:'muted'},bytes(a.up+a.down))),meter((a.up+a.down)/(top[0].up+top[0].down)*100,'m-'+pk(a)))):[el('div',{class:'empty'},t('d_none'))]));
 const now=Date.now()/1000;
 const exp=A.filter(a=>a.expires&&a.expires>now&&a.expires-now<7*86400).sort((a,b)=>a.expires-b.expires).slice(0,6);
-const expL=el('div',{class:'list'},...(exp.length?exp.map(a=>el('div',{class:'li li-r'},badge(pk(a)),el('b',{},a.name),el('span',{class:'muted'},left(a.expires)))):[el('div',{class:'empty'},t('d_none'))]));
+const expL=el('div',{class:'list'},...(exp.length?exp.map(a=>el('div',{class:'li li-r'},badgeOf(a),el('b',{},a.name),el('span',{class:'muted'},left(a.expires)))):[el('div',{class:'empty'},t('d_none'))]));
 const sv=el('div',{},el('div',{class:'svc'},...Object.entries(s.services).map(([k,v])=>{const z=typeof v==='string'?v:(v?'ok':'warn');return el('span',{class:'pill '+z,title:t('svc_'+z)},ic(SIC[z]),k)})),el('div',{class:'muted sm svc-lg'},t('svc_legend')));
 const rest=[row2,el('div',{class:'grid'},panel('diagram-project',t('d_by_proto'),byp),panel('ranking-star',t('d_top'),topL)),el('div',{class:'grid'},panel('hourglass-half',t('d_expiring'),expL),panel('server',t('d_services'),sv))];
 const v=$('#view');
@@ -284,37 +298,87 @@ function portsTile(P){
 const on=P.filter(p=>p.listening).length,tot=P.filter(p=>p.enabled).length;
 return tile('plug','c6',t('pt_title'),on+' / '+tot,t('pt_sub'),el('div',{class:'ports'},...P.map(p=>el('div',{class:'pt'},el('b',{class:'ltr'},p.port),el('span',{class:'muted'},t('pt_'+p.k)),pill(p.listening?'ok':p.enabled?'bad':'off',t(p.listening?'pt_listen':p.enabled?'pt_closed':'pt_off'))))))
 }
+const AV=['table','cards','list'];
+let ACCV=(()=>{try{const v=localStorage.getItem('accview');return AV.includes(v)?v:'list'}catch(e){return'list'}})();
+// remaining time: every number+unit pair is its own isolated piece, so Arabic keeps 6 يوم 22 س 57 د in order
+const leftEl=ts=>el('span',{class:'lt'},leftParts(ts).map(x=>el('bdi',{},x)));
+const svgEl=(tag,at)=>{const e=document.createElementNS(NS,tag);for(const k in at)e.setAttribute(k,at[k]);return e};
+const counted=a=>a.proto==='ssh'||a.conn_mode==='hwid';
+const accActs=a=>el('div',{class:'acts'},
+el('button',{class:'icon-btn',title:t('a_info'),onclick:()=>infoDlg(a.name)},ic('circle-info')),
+el('button',{class:'icon-btn',title:t('a_edit'),onclick:()=>accDlg(a)},ic('pen-to-square')),
+el('button',{class:'icon-btn',title:a.manual?t('a_enable'):t('a_disable'),onclick:()=>patch(a.name,{manual:!a.manual})},ic(a.manual?'circle-check':'ban')),
+el('button',{class:'icon-btn danger',title:t('a_delete'),onclick:()=>del(a)},ic('trash')));
+const accChips=a=>[NODES.length?el('span',{class:'ac-c'},ic('server'),nodeLabel(a.node||'')):null,a.creator?el('span',{class:'ac-c'},ic('user-shield'),'@'+a.creator):null,a.note?el('span',{class:'ac-c'},ic('note-sticky'),a.note):null].filter(Boolean);
 function accRow(a){
 const used=a.up+a.down;
 const act=a.status==='active';
 const tlsTag=tagOf(a);
 return el('tr',{},
-el('td',{},el('b',{},sti(a),a.name),a.note?el('div',{class:'muted sm'},a.note):null),
-el('td',{},badge(pk(a)),el('div',{class:'muted sm'},tlsTag)),
-el('td',{},el('span',{class:'live-row'},liveDot(act&&a.active),a.proto==='ssh'?connPill(a):null),act&&a.active?el('div',{class:'muted sm ltr'},spd(a.sp_up,a.sp_down)):null),
+el('td',{},el('b',{},sti(a),a.name),NODES.length?el('div',{class:'muted sm'},ic('server'),nodeLabel(a.node||'')):null,a.creator?el('div',{class:'muted sm'},ic('user-shield'),'@'+a.creator):null,a.note?el('div',{class:'muted sm'},a.note):null),
+el('td',{},badgeOf(a),el('div',{class:'muted sm'},tlsTag)),
+el('td',{},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),counted(a)?connPill(a):null),act&&a.active?el('div',{class:'muted sm ltr'},spd(a.sp_up,a.sp_down)):null),
 el('td',{class:'usage'},el('div',{class:'ltr'},'↑ '+bytes(a.up)+'  ↓ '+bytes(a.down)),el('div',{class:'muted sm ltr'},bytes(used)+' / '+(a.quota?bytes(a.quota):'∞')),a.quota?meter(used/a.quota*100,used/a.quota>.9?'bad':''):null),
-el('td',{},el('div',{class:'dtv'},dt(a.expires)),el('div',{class:'muted sm'},left(a.expires))),
-el('td',{},el('div',{class:'acts'},
-el('button',{class:'icon-btn',title:t('a_info'),onclick:()=>infoDlg(a.name)},ic('circle-info')),
-el('button',{class:'icon-btn',title:t('a_edit'),onclick:()=>accDlg(a)},ic('pen-to-square')),
-el('button',{class:'icon-btn',title:a.manual?t('a_enable'):t('a_disable'),onclick:()=>patch(a.name,{manual:!a.manual})},ic(a.manual?'circle-check':'ban')),
-el('button',{class:'icon-btn danger',title:t('a_delete'),onclick:()=>del(a)},ic('trash')))))
+el('td',{},el('div',{class:'dtv'},dt(a.expires)),el('div',{class:'muted sm'},leftEl(a.expires)),a.monthly?el('div',{class:'muted sm'},ic('rotate'),t('mon_badge')):null),
+el('td',{},accActs(a)))
+}
+// style 2: cards, everything about the account in one place with its buttons
+function accCard(a){
+const used=a.up+a.down,act=a.status==='active',q=a.quota,pc=q?used/q*100:0,ch=accChips(a);
+return el('article',{class:'acard st-'+SC[a.status]},
+el('div',{class:'ac-h'},el('b',{class:'ac-n'},sti(a),a.name),badgeOf(a)),
+el('div',{class:'ac-tag'},tagOf(a)),
+ch.length?el('div',{class:'ac-cs'},ch):null,
+el('div',{class:'ac-body'},
+el('div',{class:'ac-live'},el('span',{class:'live-row'},liveDot(act&&a.active,a.flow),counted(a)?connPill(a):null),act&&a.active?el('span',{class:'ac-sp ltr'},spd(a.sp_up,a.sp_down)):null),
+el('div',{class:'ac-us'},el('div',{class:'ac-ud'},el('bdi',{},'↑ '+bytes(a.up)),el('bdi',{},'↓ '+bytes(a.down))),q?meter(pc,pc>90?'bad':''):null,el('div',{class:'ac-uq'},el('bdi',{},bytes(used)+' / '+(q?bytes(q):'∞')))),
+el('div',{class:'ac-ex'},el('span',{},ic('calendar'),el('b',{class:'dtv'},dt(a.expires))),a.expires?el('span',{class:'ac-left'},leftEl(a.expires)):null,a.monthly?el('span',{class:'ac-c'},ic('rotate'),t('mon_badge')):null)),
+accActs(a))
+}
+// style 3: visual list, a usage ring first, then the facts, then the buttons
+function accItem(a){
+const used=a.up+a.down,act=a.status==='active',q=a.quota,pc=q?Math.min(100,used/q*100):0;
+const rc=!q?'inf':pc>90?'bad':pc>70?'warn':'ok';
+const R=20,C=2*Math.PI*R;
+const arc=svgEl('circle',{class:'rg-a',cx:24,cy:24,r:R,'stroke-dasharray':q?C.toFixed(2):'3 5','stroke-dashoffset':q?(C*(1-pc/100)).toFixed(2):0});
+const rg=el('div',{class:'rg '+rc},svgEl('svg',{viewBox:'0 0 48 48'}),el('span',{class:'rg-t'},q?Math.round(pc)+'%':'∞'));
+rg.firstChild.append(svgEl('circle',{class:'rg-b',cx:24,cy:24,r:R}),arc);
+const sl=a.expires?a.expires-Date.now()/1000:null;
+const tc=sl==null?'':sl<=0?'bad':sl<3*86400?'warn':'';
+return el('article',{class:'arow st-'+SC[a.status]},
+rg,
+el('div',{class:'ar-m'},
+el('div',{class:'ar-l1'},el('b',{class:'ar-n'},sti(a),a.name),badgeOf(a)),
+el('div',{class:'ar-l2'},el('bdi',{},bytes(used)+' / '+(q?bytes(q):'∞')),el('bdi',{},'↑ '+bytes(a.up)+'   ↓ '+bytes(a.down))),
+el('div',{class:'ar-l3'},
+el('span',{class:'ac-c tm '+tc},ic('hourglass-half'),leftEl(a.expires)),
+el('span',{class:'ac-c'},liveDot(act&&a.active,a.flow),counted(a)?el('span',{class:'ltr'},a.conn+' / '+(a.conn_limit||'∞')):null,act&&a.active?el('span',{class:'ltr'},spd(a.sp_up,a.sp_down)):null),
+el('span',{class:'ac-c'},ic('shield-halved'),tagOf(a)),
+a.monthly?el('span',{class:'ac-c'},ic('rotate'),t('mon_badge')):null,
+...accChips(a))),
+el('div',{class:'ar-s'},accActs(a)))
 }
 function drawRows(){
 const q=F.q.trim().toLowerCase();
-const l=ACC.filter(a=>(!F.p||pk(a)===F.p)&&(!F.s||a.status===F.s)&&(!q||a.name.includes(q)||a.note.toLowerCase().includes(q)));
+const l=ACC.filter(a=>(!F.p||ck(a)===F.p)&&(!F.s||a.status===F.s)&&(!q||a.name.includes(q)||a.note.toLowerCase().includes(q)));
 const r=$('#rows');if(!r)return;
-r.replaceChildren(...(l.length?l.map(accRow):[el('tr',{},el('td',{colspan:6,class:'empty'},t('a_empty')))]));
+if(ACCV==='table')r.replaceChildren(...(l.length?l.map(accRow):[el('tr',{},el('td',{colspan:6,class:'empty'},t('a_empty')))]));
+else r.replaceChildren(...(l.length?l.map(ACCV==='cards'?accCard:accItem):[el('div',{class:'empty'},t('a_empty'))]));
 const c=$('#cnt');if(c)c.textContent=l.length+' / '+ACC.length
 }
 function viewAccounts(){
 const q=el('input',{placeholder:t('a_search'),value:F.q});
-q.addEventListener('input',()=>{F.q=q.value;drawRows()});
-const p=dd([{v:'',l:t('a_all_protos'),i:'layer-group'},...Object.entries(PM).map(([k,v])=>({v:k,l:v.n,i:v.i}))],F.p,v=>{F.p=v;drawRows()});
+const x=el('button',{type:'button',class:'s-x',title:t('a_clear'),hidden:!F.q,onclick:()=>{q.value='';F.q='';x.hidden=true;drawRows();q.focus()}},ic('xmark'));
+q.addEventListener('input',()=>{F.q=q.value;x.hidden=!q.value;drawRows()});
+const present=[...new Set(ACC.map(ck))];
+const keys=[...CKO,...present.filter(k=>!CKO.includes(k))].filter(k=>present.includes(k)||k===F.p);
+const p=dd([{v:'',l:t('a_all_protos'),i:'layer-group'},...keys.map(k=>{const m=ckMeta(k);return{v:k,l:m.n+' ('+ACC.filter(a=>ck(a)===k).length+')',i:m.i}})],F.p,v=>{F.p=v;drawRows()},190);
 const s=dd([{v:'',l:t('a_all_status'),i:'filter'},...Object.keys(SC).map(k=>({v:k,l:t('st_'+k)}))],F.s,v=>{F.s=v;drawRows()});
-const tb=el('div',{class:'toolbar'},el('div',{class:'search'},ic('magnifying-glass'),q),p,s,el('span',{class:'muted',id:'cnt'}),btn(t('a_add'),'plus',()=>accDlg(),'pri'));
-const th=['c_name','c_proto','c_live','c_usage','c_expiry','c_actions'].map(k=>el('th',{},t(k)));
-$('#view').replaceChildren(tb,el('div',{class:'wrap'},el('table',{},el('thead',{},el('tr',{},th)),el('tbody',{id:'rows'}))));
+const bar=el('div',{class:'accbar'},el('div',{class:'ab-top'},el('div',{class:'search'},ic('magnifying-glass'),q,x),btn(t('a_add'),'plus',()=>accDlg(),'pri add')),el('div',{class:'ab-flt'},p,s,el('span',{class:'ab-cnt',id:'cnt'})));
+let body;
+if(ACCV==='table'){const th=['c_name','c_proto','c_live','c_usage','c_expiry','c_actions'].map(k=>el('th',{},t(k)));body=el('div',{class:'wrap'},el('table',{},el('thead',{},el('tr',{},th)),el('tbody',{id:'rows'})))}
+else body=el('div',{class:ACCV==='cards'?'acc-grid':'acc-list',id:'rows'});
+$('#view').replaceChildren(bar,body);
 drawRows()
 }
 async function patch(n,b,msg){
@@ -331,7 +395,7 @@ const it={};r.items.forEach(i=>{it[i.k]=i.value});
 const v2=r.proto!=='ssh',up=r.proto.toUpperCase(),sec=it.pass||it.uuid||'';
 const dd=ts=>fmtD(W(ts*1000));
 const days=r.expires?Math.max(0,Math.ceil((r.expires-Date.now()/1000)/86400)):0;
-const o=[bar,(PM[pk(r)]||{n:up}).n,bar];
+const o=[bar,cn(r),bar];
 if(!v2)o.push(row('Username',n),row('Password',sec));else o.push(row('Name',n),row(r.proto==='trojan'?'Password':'UUID',sec));
 o.push(row('Data Limit',r.quota?+(r.quota/GB).toFixed(2)+' GB':'Unlimited'));
 if(!v2)o.push(row('Device Limit',r.conn_limit?r.conn_limit+' Devices':'Unlimited'));
@@ -341,15 +405,15 @@ if(r.host)o.push(row('Domain',r.host));
 if(it.page)o.push(row('Account Page',it.page));
 const R=[];
 const hp=v=>{const m=/^(.*):(\d+)@([^:]*):([\s\S]*)$/.exec(v||'');return m?{h:m[1],p:m[2],u:m[3],s:m[4]}:null};
-const addr=(title,k,extra)=>{const a=hp(it[k]);if(!a)return;R.push([title,[row('Host',a.h),row('Port',a.p),row('User',a.u),row('Pass',a.s),...(extra||[]).map(x=>row(x[0],x[1])),row('Format',it[k])]])};
+const addr=(title,k,extra,ak)=>{const a=hp(it[k]);if(!a)return;R.push([title,[row('Host',a.h),row('Port',a.p),row('User',a.u),row('Pass',a.s),...(extra||[]).map(x=>row(x[0],x[1])),row('Format',it[k]),...(ak&&it[ak]?[row('Isile',it[ak])]:[])]])};
 const tr=r.transport,sni=it.sni?[['SNI',it.sni]]:[];
 if(!v2){
-if(tr==='ws'){addr('SSH WebSocket · HTTPS (TLS-443)','ssh_tls');addr('SSH WebSocket · HTTP (NoTLS-80)','ssh_plain');if(it.payload)R.push(['WebSocket Payload',[row('Payload',it.payload)]])}
-else if(tr==='ssl')addr('SSH SSL (Stunnel) · HTTPS (TLS-443)','ssl_tls',sni);
-else if(tr==='direct')addr('SSH Direct · OpenSSH','direct_addr',r.server_ip&&r.server_ip!==r.host?[['Alt Host',r.server_ip]]:[]);
+if(tr==='ws'){addr('SSH WebSocket · HTTPS (TLS-443)','ssh_tls',null,'app_link_tls');addr('SSH WebSocket · HTTP (NoTLS-80)','ssh_plain',null,'app_link_plain');if(it.payload)R.push(['WebSocket Payload',[row('Payload',it.payload)]])}
+else if(tr==='ssl')addr('SSH SSL (Stunnel) · HTTPS (TLS-443)','ssl_tls',sni,'app_link');
+else if(tr==='direct')addr('SSH Direct · OpenSSH','direct_addr',r.server_ip&&r.server_ip!==r.host?[['Alt Host',r.server_ip]]:[],'app_link');
 else if(tr==='udp')addr('UDP Custom','udp_addr',it.udp_port?[['UDP Port',it.udp_port]]:[]);
 else{const nm=tr==='slowdns'?'SlowDNS':'VayDNS';
-R.push([nm+' (DNS Tunnel)',[row('NS',it.dns_domain||'-'),row('PubKey',it.dns_pubkey||'-'),row('Client',it[tr==='slowdns'?'sdns_cmd':'dns_cmd']||'-')]]);
+R.push([nm+' (DNS Tunnel)',[row('NS',it.dns_domain||'-'),row('PubKey',it.dns_pubkey||'-'),row('Client',it[tr==='slowdns'?'sdns_cmd':'dns_cmd']||'-'),...(it.app_link?[row('Isile',it.app_link)]:[])]]);
 addr('SSH over '+nm,tr==='slowdns'?'sdns_ssh':'dns_ssh',sni)}
 }else{
 const net=tr==='dns'?'VayDNS':tr==='grpc'?'gRPC':tr==='xhttp'?'XHTTP':'WebSocket';
@@ -359,6 +423,7 @@ if(tr==='dns'&&(it.dns_domain||it.dns_pubkey))R.push(['VayDNS (DNS Tunnel)',[row
 }
 o.push(bar,(v2?up:'SSH')+' ROUTES ('+R.length+(R.length===1?' VARIANT)':' VARIANTS)'),bar);
 R.forEach(([ti,ls],i)=>{if(i)o.push('');o.push('['+(i+1)+'] '+ti,...ls)});
+if(it.sub_link)o.push('','[SUB] Subscription',row('Link',it.sub_link));
 o.push(bar);
 return o.join('\n')
 };
@@ -367,9 +432,12 @@ try{
 const r=await api('GET','/api/accounts/'+n+'/info');
 const used=r.up+r.down;
 const head=el('div',{class:'info-h'},
-el('div',{class:'row'},badge(pk(r)),pill(SC[r.status],t('st_'+r.status))),
-el('div',{class:'kv'},el('span',{},ic('wifi'),t('c_live')),el('span',{class:'live-row'},liveDot(r.active),t(r.active?'live_on':'live_off'))),
-r.proto==='ssh'?el('div',{class:'kv'},el('span',{},ic('plug'),t('c_conn')),el('b',{class:'ltr'},r.conn+' / '+(r.conn_limit||'∞'))):null,
+el('div',{class:'row'},badgeOf(r),pill(SC[r.status],t('st_'+r.status))),
+el('div',{class:'kv'},el('span',{},ic('wifi'),t('c_live')),el('span',{class:'live-row'},liveDot(r.active,r.flow),t(r.active?(r.flow?'live_on':'live_idle'):'live_off'))),
+(r.proto==='ssh'||r.conn_mode==='hwid')?el('div',{class:'kv'},el('span',{},ic('plug'),t('c_conn')),el('b',{class:'ltr'},r.conn+' / '+(r.conn_limit||'∞'))):null,
+r.proto==='ssh'&&r.conn_x?el('div',{class:'muted sm ltr'},t('cm_detail',r.conn_x.sessions,r.conn_x.ips,r.conn_x.active)+(r.conn_x.hwid!=null?' · HWID '+r.conn_x.hwid:'')):null,
+r.conn_hw&&r.conn_hw.length?el('div',{class:'kv'},el('span',{},ic('fingerprint'),t('c_hwids')),el('b',{class:'ltr',style:'word-break:break-all'},r.conn_hw.map(x=>x[0].length>14?x[0].slice(0,6)+'…'+x[0].slice(-6):x[0]).join(' · '))):null,
+r.proto==='ssh'&&r.conn_ips&&r.conn_ips.length?el('div',{class:'kv'},el('span',{},ic('network-wired'),t('c_ips')),el('b',{class:'ltr',style:'word-break:break-all'},r.conn_ips.join(' · '))):null,
 r.active?el('div',{class:'kv'},el('span',{},ic('gauge-high'),t('p_speed')),el('b',{class:'ltr'},spd(r.sp_up,r.sp_down))):null,
 el('div',{class:'kv'},el('span',{},ic('chart-line'),t('c_usage')),el('b',{class:'ltr'},bytes(used)+' / '+(r.quota?bytes(r.quota):'∞'))),
 r.quota?meter(used/r.quota*100):null,
@@ -386,8 +454,8 @@ modal(t('i_title',n),el('div',{},el('div',{class:'info-copy'},btn(t('i_copy_all'
 async function accDlg(a){
 if(!S){try{await loadStats()}catch(e){}}
 const ed=!!a;
-const tlsOn=!S||S.tls_on!==false;
-const forced=!tlsOn&&!ed;
+let tlsOn=!S||S.tls_on!==false;
+let forced=!tlsOn&&!ed;
 const st={kind:ed?(a.proto==='ssh'?'ssh':'v2'):'ssh',proto:ed?a.proto:'vless',transport:ed&&a.proto==='ssh'?(a.transport||'ws'):'ws',net:ed&&a.proto!=='ssh'&&(a.transport==='grpc'||a.transport==='xhttp'||a.transport==='dns')?a.transport:'ws',tls:forced?'plain':ed?a.tls:'both'};
 const name=el('input',{placeholder:'user1',maxlength:20,autocomplete:'off',dir:'ltr',value:ed?a.name:''});
 if(ed)name.disabled=true;
@@ -399,6 +467,8 @@ const expF=dtField(startD);
 const quota=el('input',{type:'number',min:0,step:'any',value:ed&&a.quota?+(a.quota/GB).toFixed(3):0});
 const connLim=el('input',{type:'number',min:0,max:1000,step:1,value:ed?(a.conn_limit||0):0});
 const connHint=el('small',{class:'muted'});
+let mon=ed?!!a.monthly:false;
+const monSw=sw(mon,v=>{mon=v});
 let pub=ed?!!a.public:false;
 const pubSw=sw(pub,v=>{pub=v});
 const note=el('input',{maxlength:100,value:ed?a.note:''});
@@ -406,7 +476,13 @@ const genName=el('button',{type:'button',class:'icon-btn',title:t('f_gen'),oncli
 const genSec=el('button',{type:'button',class:'icon-btn',title:t('f_gen'),onclick:()=>{secret.value=(st.kind==='v2'&&st.proto!=='trojan')?crypto.randomUUID():rnd(14)}},ic('dice'));
 let CB=null;
 try{const r=await api('GET','/api/components');CB={};r.combos.forEach(x=>{CB[x.k]=x})}catch(e){}
+const subF=typeof subField==='function'?await subField(a):null;
 const av=k=>!CB||!!(CB[k]&&CB[k].avail);
+const CBL=CB;
+let node='';
+const usableNodes=ed?[]:NODES.filter(n=>n.enabled&&n.registered&&(n.combos||[]).length);
+const nodeCB=n=>{const m={};(n.combos||[]).forEach(x=>{m[x.k]={k:x.k,avail:!!(x.avail&&x.enabled)}});return m};
+const pickNode=id=>{node=id;if(id){const n=NODES.find(x=>x.id===id);CB=nodeCB(n);tlsOn=!!n.tls_on}else{CB=CBL;tlsOn=!S||S.tls_on!==false}forced=!tlsOn&&!ed;if(forced)st.tls='plain';else if(st.tls==='plain')st.tls='both';sync()};
 const V2P=['vless','vmess','trojan'];
 const baseOf=(kind,proto,tr)=>kind==='v2'?(tr==='dns'?proto+'dns':proto):(tr==='ssl'?'sshssl':tr==='direct'?'sshdirect':tr==='udp'?'sshudp':tr==='dns'?'sshdns':tr==='slowdns'?'sshslowdns':'sshws');
 const curBase=()=>baseOf(st.kind,st.proto,st.kind==='v2'?st.net:st.transport);
@@ -423,7 +499,7 @@ const protoOpts=()=>[{v:'vless',l:'VLESS',i:'bolt'},{v:'vmess',l:'VMess',i:'diag
 const trOpts=()=>[{v:'ws',l:t('tr_ws'),i:'globe'},{v:'ssl',l:t('tr_ssl'),i:'lock'},{v:'direct',l:t('tr_direct'),i:'plug'},{v:'slowdns',l:t('tr_slowdns'),i:'satellite'},{v:'udp',l:t('tr_udp'),i:'tower-broadcast'},{v:'dns',l:t('tr_dns'),i:'satellite-dish'}].map(o=>({...o,dis:!trOk(o.v)}));
 const tlsOpts=()=>[{v:'tls',l:t('tls_tls'),i:'lock'},{v:'plain',l:t('tls_plain'),i:'lock-open'},{v:'both',l:t('tls_both'),i:'layer-group'}].map(o=>({...o,dis:!tlsOk(o.v)}));
 const selKeys=()=>{if(st.kind==='v2'||!isUdp()){const b=curBase();return(st.tls==='both'?['tls','plain']:[st.tls]).map(m=>b+':'+m)}return['sshudp:udp']};
-const kindSeg=seg(kindOpts(),st.kind,v=>{st.kind=v;sync()});
+const kindSeg=seg(kindOpts(),st.kind,v=>{st.kind=v;sync()});kindSeg.classList.add('s3');
 const protoSeg=seg(protoOpts(),st.proto,v=>{st.proto=v;sync()});
 const tlsSeg=seg(tlsOpts(),st.tls,v=>{st.tls=v});tlsSeg.classList.add('s3');
 const transportSeg=seg(trOpts(),st.transport,v=>{st.transport=v;sync()});transportSeg.classList.add('sq6');
@@ -443,7 +519,7 @@ const boxConn=el('div',{class:'f'},el('span',{},t('f_conn_limit')),connLim,chips
 const cProto=clp(boxProto,true),cTransport=clp(boxTransport,true),cNet=clp(boxNet,true),cTls=clp(boxTls,true),cTlsHint=clp(tlsHint,true),cUnav=clp(unav,true),cConn=clp(boxConn,true);
 function sync(){
 if(!ed){
-if(!kindOk(st.kind))st.kind=kindOk('ssh')?'ssh':'v2';
+if(!kindOk(st.kind))st.kind=['ssh','v2'].find(kindOk)||st.kind;
 if(st.kind==='v2'&&!protoOk(st.proto))st.proto=V2P.find(protoOk)||st.proto;
 if(st.kind==='ssh'&&!trOk(st.transport))st.transport=['ws','ssl','direct','slowdns','udp','dns'].find(trOk)||st.transport;
 if(st.kind==='v2'&&!netOk(st.net))st.net='ws';
@@ -457,16 +533,22 @@ cProto.set(!v2||ed);cTransport.set(v2);cNet.set(!v2);netSeg.upd(netOpts(),st.net
 cUnav.set(!(CB&&((!ed&&kindOpts().some(o=>o.dis))||(v2&&protoOpts().some(o=>o.dis))||(v2&&netOpts().some(o=>o.dis))||(!v2&&trOpts().some(o=>o.dis))||(!(forced||udp)&&tlsOpts().some(o=>o.dis)))));
 tlsHintTxt.textContent=t(v2&&st.net==='dns'?'f_tls_hint_dns':'f_tls_hint');
 cConn.set(v2);connHint.textContent=t('f_conn_limit_ssh');
+if(subF)subF.set(!isUdp()&&!(v2&&st.net==='dns'));
 secLabel.textContent=(v2&&st.proto!=='trojan')?t('f_uuid'):t('f_password')
 }
+const nodeOpts=[{v:'',l:nodeLabel(''),i:'house'},...usableNodes.map(n=>({v:n.id,l:nodeLabel(n.id)+(n.online?'':' ('+t('nd_offline')+')'),i:'server'}))];
+const nodeCtl=usableNodes.length?(nodeOpts.length<=3?seg(nodeOpts,'',pickNode):dd(nodeOpts,'',pickNode,280)):null;
+const boxNode=nodeCtl?field(t('f_server'),nodeCtl,t('f_server_hint')):(ed&&a.node?el('div',{class:'kv'},el('span',{},ic('server'),t('f_server')),el('b',{},nodeLabel(a.node))):null);
 const form=el('div',{class:'form'},
-ed?null:boxKind,cProto,cTransport,cNet,cTls,cTlsHint,cUnav,
+boxNode,ed?null:boxKind,cProto,cTransport,cNet,cTls,cTlsHint,cUnav,
 field(t('f_name'),el('div',{class:'inp-row'},name,ed?null:genName)),
 el('label',{class:'f'},secLabel,el('div',{class:'inp-row'},secret,genSec)),
 el('div',{class:'f'},el('span',{},t('f_days')),expF.el,dchips([7,30,90,365,0],expF),el('small',{class:'muted'},t('f_exp_hint'))),
+el('div',{class:'f'},el('div',{class:'kv'},el('span',{},ic('rotate'),t('f_monthly')),monSw),el('small',{class:'muted'},t('f_monthly_hint'))),
 el('div',{class:'f'},el('span',{},t('f_quota')),quota,chips([5,10,50,100,0],quota)),
 cConn,
 el('div',{class:'f'},el('span',{},t('f_public')),el('div',{class:'kv'},el('span',{},t('f_public_on')),pubSw),el('small',{class:'muted'},t('f_public_hint'))),
+subF?subF.el:null,
 field(t('f_note'),note));
 sync();
 const d=modal(ed?t('a_edit_t',a.name):t('a_new'),form,[
@@ -474,11 +556,11 @@ btn(ed?t('save'):t('create'),ed?'floppy-disk':'plus',async()=>{
 const x=expF.get();
 if(!x.ok){toast(t('e_bad_date'));return}
 if(!ed&&CB&&!selKeys().every(av)){toast(t('e_combo_disabled'));return}
-const b={secret:secret.value,quota_gb:quota.value,conn_limit:st.kind==='v2'?0:connLim.value,note:note.value,public:pub,tls:st.tls,transport:st.kind==='v2'?st.net:st.transport};
+const b={secret:secret.value,quota_gb:quota.value,conn_limit:st.kind==='ssh'?connLim.value:0,note:note.value,public:pub,monthly:mon,tls:st.tls,transport:st.kind==='v2'?st.net:st.transport};
 if(!ed||(x.d?x.d.getTime():0)!==(org?org.getTime():0))b.expires=x.d?Math.floor(U(x.d)/1000):0;
 try{
-if(ed){await api('PATCH','/api/accounts/'+a.name,b);toast(t('done'));d.close();await loadAcc();drawRows()}
-else{const proto=st.kind==='ssh'?'ssh':st.proto;const r=await api('POST','/api/accounts',{...b,proto,name:name.value});d.close();await loadAcc();drawRows();infoDlg(r.name)}
+if(ed){await api('PATCH','/api/accounts/'+a.name,b);if(subF)await subF.save(a.name);toast(t('done'));d.close();await loadAcc();drawRows()}
+else{const proto=st.kind==='ssh'?'ssh':st.proto;const r=await api('POST','/api/accounts',{...b,proto,name:name.value,node});if(subF)await subF.save(r.name);d.close();await loadAcc();drawRows();infoDlg(r.name)}
 }catch(e){terr(e)}
 },'pri'),
 ed?btn(t('regen'),'rotate',async()=>{if(await patch(a.name,{regen:true},t('regen_done')))d.close()}):null,
@@ -546,9 +628,34 @@ if(b.c==='vaydns'||b.c==='slowdns'){
 if(!cm.installed)info.push(el('div',{class:'hint'},ic('circle-info'),t('dns_prereq')));
 else{
 const di=el('input',{dir:'ltr',placeholder:'t.example.com',value:cm.domain||'',autocomplete:'off'});
-const sv=btn(t('save'),'floppy-disk',async()=>{try{await api('POST','/api/'+b.c+'/config',{domain:di.value.trim().toLowerCase()});toast(t('done'))}catch(e){terr(e)}await fill()},'pri');
+let vtr=null,vrs=null,vrt=null,vid=null,vka=null,vmt=null;
+if(b.c==='vaydns'){
+vtr=el('select',{},...[['udp','UDP'],['dot','DoT (TCP 853)'],['doh','DoH (HTTPS)']].map(([v,l])=>el('option',{value:v},l)));
+vtr.value=cm.transport||'udp';
+vrs=el('input',{dir:'ltr',placeholder:'8.8.8.8:53 / dns.google:853 / https://dns.google/dns-query',value:cm.resolver||'',autocomplete:'off'});
+vrt=el('select',{},...['',...['txt','null','cname','mx','ns','srv','caa','a','aaaa']].map(v=>el('option',{value:v},v||t('dns_rtype_def'))));
+vrt.value=cm.rtype||'';
+const df=cm.defaults||{},num=(v,ph,mn,mx)=>el('input',{type:'number',dir:'ltr',inputmode:'numeric',min:mn,max:mx,step:1,placeholder:ph,value:v||'',autocomplete:'off'});
+vid=num(cm.idle,df.idle,2,86400);vka=num(cm.keepalive,df.keepalive,1,86399);vmt=num(cm.mtu,df.mtu,512,1452)}
+const doSave=async()=>{try{const body={domain:di.value.trim().toLowerCase()};if(vtr){body.transport=vtr.value;body.resolver=vrs.value.trim();body.rtype=vrt.value;body.idle=vid.value.trim();body.keepalive=vka.value.trim();body.mtu=vmt.value.trim()}await api('POST','/api/'+b.c+'/config',body);toast(t('done'))}catch(e){terr(e)}await fill()};
+const sv=btn(t('save'),'floppy-disk',doSave,'pri');
 if(busy)sv.disabled=true;
 info.push(field(t('dns_domain'),el('div',{class:'inp-row'},di,sv)));
+if(vtr){
+const sv2=btn(t('save'),'floppy-disk',doSave,'pri');if(busy)sv2.disabled=true;
+const advBox=el('div',{class:'adv'},
+el('div',{class:'adv-g'},field(t('dns_transport'),vtr),field(t('dns_rtype'),vrt)),
+el('div',{class:'muted sm'},t('dns_transport_h')),
+field(t('dns_resolver'),vrs,t('dns_resolver_h')),
+el('div',{class:'muted sm'},t('dns_rtype_h')),
+el('div',{class:'adv-g'},field(t('dns_idle'),vid),field(t('dns_keepalive'),vka)),
+el('div',{class:'muted sm'},t('dns_timing_h')),
+field(t('dns_mtu'),vmt,t('dns_mtu_h')),
+el('div',{class:'adv-f'},sv2));
+advBox.hidden=!ADV_DNS;
+const tg=el('button',{class:'btn adv-t'+(ADV_DNS?' on':''),type:'button','aria-expanded':String(ADV_DNS)},ic('sliders'),el('span',{},t('dns_adv')),ic('chevron-down','adv-c'));
+tg.addEventListener('click',()=>{ADV_DNS=!ADV_DNS;advBox.hidden=!ADV_DNS;tg.classList.toggle('on',ADV_DNS);tg.setAttribute('aria-expanded',String(ADV_DNS))});
+info.push(tg,advBox)}
 if(!cm.domain)info.push(el('div',{class:'hint'},ic('triangle-exclamation'),t('dns_no_domain')));
 else{
 info.push(el('div',{class:'muted sm'},t('dns_portl')+': ',el('b',{class:'ltr'},cm.port+'/UDP')));
@@ -617,10 +724,10 @@ saveSm(v)},260);
 smBox.replaceChildren(el('span',{},t('sm_title')),dp,el('small',{class:'muted'},t('sm_hint')))}
 async function saveSm(v){try{await api('POST','/api/settings',{sess_mode:v});mode=v;toast(t('sm_saved'));return true}catch(e){terr(e);return false}}
 drawTf();drawSm();load();
-return panel('user-shield',t('se_title'),el('div',{class:'form'},
+return sec('user-shield',t('se_title'),el('div',{class:'form'},
 seg([{v:'24h',l:t('se_r24'),i:'clock'},{v:'7d',l:t('se_r7'),i:'calendar-week'}],rng,v=>{rng=v;load()}),
 listBox,el('div',{class:'row'},clr),tfBox,cnt,smBox))}
-async function viewSettings(){
+async function viewSettings(page){
 const s=await api('GET','/api/settings');
 const vw=document.documentElement.dataset.view==='desktop'?'desktop':'mobile';
 let totpOn=!!s.totp_on;
@@ -657,7 +764,6 @@ q.candidate?kv(t('pd_cert'),q.cert?t('dm_cert_days',q.cert.days_left)+' ('+dtd(q
 q.candidate&&q.cf?el('div',{class:'hint'},ic('triangle-exclamation'),t('pd_cf_note')):null,
 q.candidate&&!q.match&&!q.cf?el('div',{class:'hint'},ic('triangle-exclamation'),t('dm_warn',q.candidate,r.server_ip||'—')):null].filter(Boolean))};
 const verify=async(quiet)=>{try{const qs=[];if(dom.value.trim())qs.push('d='+encodeURIComponent(dom.value.trim().toLowerCase()));if(pdIn.value.trim())qs.push('p='+encodeURIComponent(pdIn.value.trim().toLowerCase()));const r=await api('GET','/api/domain'+(qs.length?'?'+qs.join('&'):''));showDom(r);if(!quiet)toast(t('dm_checked'))}catch(e){terr(e)}};
-verify(true);
 const applyDom=()=>{
 const d=dom.value.trim().toLowerCase();
 if(!d){toast(t('e_bad_domain'));return}
@@ -745,34 +851,64 @@ el('button',{class:'icon-btn',title:t('lg_download'),onclick:()=>dlLog(i.id)},ic
 el('button',{class:'icon-btn danger',title:t('lg_clear'),onclick:()=>clearLog(i.id,fillLogs)},ic('eraser'))))):[el('div',{class:'empty'},t('lg_none'))]),el('div',{class:'muted sm'},t('lg_unit_note')))
 }catch(e){terr(e)}
 };
-fillLogs();
-$('#view').replaceChildren(el('div',{class:'stack'},
-panel('palette',t('s_appearance'),el('div',{class:'form cols lg'},
+const hwHelp=()=>{const u=location.origin+'/api/hwid';const pre=x=>el('pre',{class:'hw-pre ltr'},x);const p=k=>el('p',{},t(k));
+const ex1='POST '+u+'\nContent-Type: application/json\n\n{"u":"<account name>","h":"<HWID>","k":"<password or UUID>"}';
+const ex2='ts  = current unix time in seconds\nsig = hex( HMAC-SHA256( key = secret, msg = "<name>|<HWID>|<ts>" ) )\n\nGET '+u+'?u=<name>&h=<HWID>&ts=<ts>&sig=<sig>';
+const ex3='GET '+u+'?u=<name>&h=<HWID>&k=<secret>&bye=1';
+const ex4='val mac = Mac.getInstance("HmacSHA256")\nmac.init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))\nval sig = mac.doFinal("$name|$hwid|$ts".toByteArray()).joinToString("") { "%02x".format(it) }';
+modal(t('hw_title'),el('div',{class:'hw-help'},p('hw_intro'),el('h4',{},t('hw_h_id')),p('hw_id'),el('h4',{},t('hw_h_beat')),p('hw_beat'),pre(ex1),p('hw_sig'),pre(ex2),pre(ex4),el('h4',{},t('hw_h_bye')),p('hw_bye'),pre(ex3),el('h4',{},t('hw_h_count')),p('hw_count'),el('h4',{},t('hw_h_ssh')),p('hw_ssh'),el('h4',{},t('hw_h_notes')),p('hw_notes')),[btn(t('hw_copy'),'copy',()=>copy(u))])};
+const SECS={
+appearance:()=>sec('palette',t('s_appearance'),el('div',{class:'form cols one'},
 themeBox,
 field(t('s_language'),seg([{v:'en',l:'English',i:'language'},{v:'ar',l:'العربية',i:'language'}],LANG,setLang)),
 field(t('s_speed'),seg([{v:'bytes',l:t('spu_bytes')},{v:'bits',l:t('spu_bits')}],SPU,v=>{setSpu(v);toast(t('done'))}),t('s_speed_hint')),
+field(t('s_accview'),seg([{v:'table',l:t('av_table'),i:'table'},{v:'cards',l:t('av_cards'),i:'table-cells-large'},{v:'list',l:t('av_list'),i:'list'}],ACCV,v=>{ACCV=v;try{localStorage.setItem('accview',v)}catch(e){}toast(t('done'))}),t('s_accview_hint')),
 field(t('s_view'),seg([{v:'mobile',l:t('view_mobile'),i:'mobile-screen'},{v:'desktop',l:t('view_desktop'),i:'desktop'}],vw,v=>{try{localStorage.setItem('view',v)}catch(e){}location.reload()}),t('s_view_hint')),
+field(t('s_conn_mode'),seg([{v:'sessions',l:t('cm_sessions'),i:'plug'},{v:'ips',l:t('cm_ips'),i:'network-wired'},{v:'active',l:t('cm_active'),i:'bolt'},{v:'hwid',l:t('cm_hwid'),i:'fingerprint'}],s.conn_mode||'ips',async v=>{try{await api('POST','/api/settings',{conn_mode:v});s.conn_mode=v;toast(t('done'))}catch(e){terr(e)}}),t('s_conn_mode_hint')),
+el('div',{class:'row'},btn(t('hw_btn'),'circle-question',hwHelp)),
 el('div',{class:'f'},el('span',{},t('s_tz')),tzBox,el('div',{class:'kv'},el('span',{},t('s_tz_utc')),tzSw),el('small',{class:'muted'},t('s_tz_hint'))),
 el('div',{class:'f'},el('span',{},t('dy_title')),el('div',{class:'kv'},el('span',{},t('dy_on')),dySw),dyBox,dySave,el('small',{class:'muted'},t('dy_hint'))))),
-panel('key',t('s_security'),el('div',{class:'form cols'},field(t('s_cur'),o),field(t('s_new'),n,t('s_new_hint')),field(t('s_confirm'),c),cdF,el('div',{class:'row'},btn(t('s_change'),'floppy-disk',savePw,'pri')),el('div',{class:'muted sm'},t('s_pw_note')))),
-sessionsCard(s,v=>{totpOn=v;setCdF()}),
-panel('globe',t('dm_title'),el('div',{class:'form cols'},res,field(t('dm_domain'),dom),field(t('dm_email'),mail),el('div',{class:'row'},btn(t('dm_apply'),'lock',applyDom,'pri'),btn(t('dm_verify'),'shield-halved',()=>verify(false))),field(t('pd_label'),pdIn,t('pd_hint')),el('div',{class:'row'},btn(t('pd_apply'),'lock',applyPd,'pri'),pdOff),field(t('pp_label'),ppIn,t('pp_hint')),el('div',{class:'row'},ppSave))),
-panel('puzzle-piece',t('cb_title'),compsBox()),
-panel('gauge-high',t('lim_title'),el('div',{class:'form cols'},
+password:()=>sec('key',t('s_security'),el('div',{class:'form cols'},field(t('s_cur'),o),field(t('s_new'),n,t('s_new_hint')),field(t('s_confirm'),c),cdF,el('div',{class:'row'},btn(t('s_change'),'floppy-disk',savePw,'pri')),el('div',{class:'muted sm'},t('s_pw_note')))),
+sessions:()=>sessionsCard(s,v=>{totpOn=v;setCdF()}),
+domain:()=>(verify(true),sec('globe',t('dm_title'),el('div',{class:'form cols'},res,field(t('dm_domain'),dom),field(t('dm_email'),mail),el('div',{class:'row'},btn(t('dm_apply'),'lock',applyDom,'pri'),btn(t('dm_verify'),'shield-halved',()=>verify(false))),field(t('pd_label'),pdIn,t('pd_hint')),el('div',{class:'row'},btn(t('pd_apply'),'lock',applyPd,'pri'),pdOff),field(t('pp_label'),ppIn,t('pp_hint')),el('div',{class:'row'},ppSave)))),
+comps:()=>sec('puzzle-piece',t('cb_title'),compsBox()),
+limits:()=>sec('gauge-high',t('lim_title'),el('div',{class:'form cols one'},
 field(t('lim_cap'),cap,t('lim_cap_hint')),
 field(t('lim_basis'),basisDd),
 field(t('lim_used'),usedIn),
 el('div',{class:'row'},btn(t('save'),'floppy-disk',saveLim,'pri'),btn(t('lim_reset'),'eraser',resetMonth)))),
-panel('eye',t('pg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('pg_desc')),seg([{v:'on',l:t('pg_on'),i:'eye'},{v:'off',l:t('pg_off'),i:'eye-slash'}],s.public_page?'on':'off',async v=>{try{await api('POST','/api/settings',{public_page:v==='on'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('div',{class:'f'},el('span',{},t('pg_token')),seg([{v:'name',l:t('pg_tok_name'),i:'user'},{v:'token',l:t('pg_tok_rand'),i:'key'}],s.public_token?'token':'name',async v=>{try{await api('POST','/api/settings',{public_token:v==='token'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('small',{class:'muted'},t('pg_token_hint'))))),
-panel('bullhorn',t('bn_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('bn_desc')),el('div',{class:'kv'},el('span',{},t('bn_on')),bnSw),bnBox,el('div',{class:'row'},btn(t('save'),'floppy-disk',()=>saveBn({banner:bn.value,banner_on:bnOn}),'pri'),btn(t('bn_reset'),'rotate-left',async()=>{bn.value=s.banner_default||'';await saveBn({banner:bn.value,banner_on:bnOn})})))),
-panel('file-lines',t('lg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('lg_desc')),lgBox)),
-panel('screwdriver-wrench',t('sys_title'),el('div',{class:'kvs cols sys lg'},
+pub:()=>{
+const hide=new Set(s.public_hide||[]);
+const save=async()=>{try{await api('POST','/api/settings',{public_hide:[...hide]});s.public_hide=[...hide];toast(t('pg_saved'))}catch(e){terr(e)}};
+const all=(s.public_groups||[]).flatMap(g=>g[1]);
+const cnt=el('span',{class:'muted sm'});
+const upd=()=>{cnt.textContent=t('pf_count',all.length-hide.size,all.length)};
+const list=el('div',{class:'pf-list'});list.hidden=true;
+const sws=[];
+const build=()=>{list.replaceChildren(...(s.public_groups||[]).map(([g,fs])=>el('div',{class:'pf-g'},el('div',{class:'pf-gt'},t('pf_g_'+g)),...fs.map(f=>{const b=sw(!hide.has(f),on=>{if(on)hide.delete(f);else hide.add(f);upd();save()});sws.push([f,b]);return el('div',{class:'kv'},el('span',{},t('pf_'+f)),b)}))))};
+build();upd();
+const caret=ic('chevron-down');
+const ddb=el('button',{type:'button',class:'btn ghost pf-btn',onclick:()=>{list.hidden=!list.hidden;caret.className='fa-solid fa-chevron-'+(list.hidden?'down':'up')}},ic('list-check'),el('span',{},t('ps_fields')),cnt,caret);
+const rsw=sw(s.public_restrict!==false,async on=>{try{await api('POST','/api/settings',{public_restrict:on});s.public_restrict=on;toast(t('pg_saved'))}catch(e){terr(e)}});
+return sec('eye',t('pg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('pg_desc')),
+seg([{v:'on',l:t('pg_on'),i:'eye'},{v:'off',l:t('pg_off'),i:'eye-slash'}],s.public_page?'on':'off',async v=>{try{await api('POST','/api/settings',{public_page:v==='on'});toast(t('pg_saved'))}catch(e){terr(e)}}),
+el('div',{class:'f'},el('div',{class:'pf-row'},ddb,el('div',{class:'pf-rs',title:t('ps_restrict')},el('span',{class:'sm'},t('ps_restrict')),rsw)),list,el('small',{class:'muted'},t('ps_restrict_hint'))),
+el('div',{class:'f'},el('span',{},t('ps_style')),seg([{v:'classic',l:t('ps_st_classic'),i:'id-card'},{v:'sections',l:t('ps_st_sections'),i:'table-list'},{v:'visual',l:t('ps_st_visual'),i:'chart-pie'}],s.public_style||'visual',async v=>{try{await api('POST','/api/settings',{public_style:v});s.public_style=v;toast(t('pg_saved'))}catch(e){terr(e)}})),
+el('div',{class:'f'},el('span',{},t('pg_token')),seg([{v:'name',l:t('pg_tok_name'),i:'user'},{v:'token',l:t('pg_tok_rand'),i:'key'}],s.public_token?'token':'name',async v=>{try{await api('POST','/api/settings',{public_token:v==='token'});toast(t('pg_saved'))}catch(e){terr(e)}}),el('small',{class:'muted'},t('pg_token_hint')))))},
+bot:()=>typeof botCard==='function'?botCard():null,
+api:()=>typeof apiCard==='function'?apiCard():null,
+banner:()=>sec('bullhorn',t('bn_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('bn_desc')),el('div',{class:'kv'},el('span',{},t('bn_on')),bnSw),bnBox,el('div',{class:'row'},btn(t('save'),'floppy-disk',()=>saveBn({banner:bn.value,banner_on:bnOn}),'pri'),btn(t('bn_reset'),'rotate-left',async()=>{bn.value=s.banner_default||'';await saveBn({banner:bn.value,banner_on:bnOn})})))),
+logs:()=>(fillLogs(),sec('file-lines',t('lg_title'),el('div',{class:'form'},el('div',{class:'muted sm'},t('lg_desc')),lgBox))),
+system:()=>sec('screwdriver-wrench',t('sys_title'),el('div',{class:'kvs cols sys lg'},
 kv(t('sys_version'),VERSION,pill('off',t(s.channel==='latest'?'ch_latest_s':'ch_stable_s'))),
 ...latestRow(),
 row('rotate-right',t('sys_restart'),t('sys_restart_desc'),btn('','power-off',()=>ask(t('sys_restart_confirm'),t('sys_restart'),()=>{runJob('/api/system/restart',null,t('sys_w_restart'))},{danger:false}))),
 row('cloud-arrow-down',t('sys_update'),t('sys_update_desc'),btn('','cloud-arrow-down',()=>askUpdate(s.channel))),
 row('broom',t('sys_reset'),t('sys_reset_desc'),btn('','broom',doReset,'dgr')),
-row('trash',t('sys_uninstall'),t('sys_uninstall_desc'),btn('','trash',doUninstall,'dgr'))))))
+row('trash',t('sys_uninstall'),t('sys_uninstall_desc'),btn('','trash',doUninstall,'dgr'))))
+};
+const PAGES={customize:['appearance','limits','pub','banner'],security:['password','sessions','domain'],protocols:['comps'],bot:['bot'],api:['api'],system:['logs','system']};
+$('#view').replaceChildren(el('div',{class:'page'},pageHead(page),...(PAGES[page]||[]).map(k=>SECS[k]())))
 }
 const RAWB='https://raw.githubusercontent.com/tamaa-pro/isile/refs/heads/',BR_STABLE='latest-stable-version',BR_LATEST='main',VRE=/^[0-9A-Za-z .+_-]{1,32}$/;
 let VERS={};
@@ -798,25 +934,47 @@ localStorage.setItem('lang',v);
 const d=document.documentElement;d.lang=v;d.dir=v==='ar'?'rtl':'ltr';LANG=v;
 shell();route()
 }
+const NAV=[['dashboard','gauge-high'],['accounts','users'],['nodes','server'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['applink','mobile-screen-button'],['system','gears']];
+const pageHead=p=>el('div',{class:'pg-h'},el('span',{class:'ico c1'},ic((NAV.find(x=>x&&x[0]===p)||[0,'gear'])[1])),el('h2',{},t('nav_'+p)));
 const VIEWS={
 dashboard:async()=>{await Promise.all([loadStats(),loadAcc()]);drawDash()},
 accounts:async()=>{await loadAcc();viewAccounts()},
-settings:async()=>{await viewSettings()}
+customize:()=>viewSettings('customize'),
+security:()=>viewSettings('security'),
+protocols:()=>viewSettings('protocols'),
+nodes:()=>viewNodes(),
+bot:()=>viewSettings('bot'),
+api:()=>viewSettings('api'),
+applink:()=>viewApplink(),
+system:()=>viewSettings('system')
 };
+const menuBtn=$('#menuBtn'),sideEl=$('#side');
+const isMenu=()=>document.body.classList.contains('menu-open');
+const setMenu=o=>{document.body.classList.toggle('menu-open',o);menuBtn.setAttribute('aria-expanded',String(o));sideEl.setAttribute('aria-hidden',String(!o))};
+const closeMenu=()=>setMenu(false);
+menuBtn.addEventListener('click',()=>setMenu(!isMenu()));
+$('#sideX').addEventListener('click',()=>{closeMenu();menuBtn.focus()});
+$('#scrim').addEventListener('click',closeMenu);
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isMenu()){closeMenu();menuBtn.focus()}});
 function shell(){
 document.title=t('app_title');
-const link=(p,i)=>el('a',{href:'#/'+p,class:'nav-link','data-p':p,title:t('nav_'+p)},ic(i),el('span',{},t('nav_'+p)));
-$('#nav').replaceChildren(link('dashboard','gauge-high'),link('accounts','users'));
+menuBtn.title=t('menu_open');menuBtn.setAttribute('aria-label',t('menu_open'));
+$('#sideX').title=t('menu_close');$('#sideX').setAttribute('aria-label',t('menu_close'));
+$('#nav').replaceChildren(
+...NAV.map(x=>x?el('a',{href:'#/'+x[0],class:'sn','data-p':x[0],onclick:closeMenu},ic(x[1]),el('span',{},t('nav_'+x[0]))):el('div',{class:'sn-sep',role:'separator'})),
+el('div',{class:'sn-gap'}),
+el('div',{class:'sn-sep',role:'separator'}),
+el('button',{class:'sn out',type:'button',onclick:async()=>{try{await api('POST','/api/logout')}catch{}location.href='/login'}},ic('right-from-bracket'),el('span',{},t('logout'))));
 $('#tools').replaceChildren(
-el('button',{class:'nav-link keep',title:t('s_language'),onclick:()=>setLang(LANG==='ar'?'en':'ar')},ic('language'),el('span',{},t('lang_btn'))),
-link('settings','gear'),
-el('button',{class:'nav-link',title:t('logout'),onclick:async()=>{try{await api('POST','/api/logout')}catch{}location.href='/login'}},ic('right-from-bracket'),el('span',{},t('logout'))))
+el('button',{class:'tb',type:'button',title:t('s_language'),onclick:()=>setLang(LANG==='ar'?'en':'ar')},ic('language'),el('span',{},t('lang_btn'))))
 }
 async function route(){
 PAGE=location.hash.replace(/^#\//,'')||'dashboard';
 TR.el=null;
+if(PAGE==='settings')PAGE='customize';
 if(!VIEWS[PAGE])PAGE='dashboard';
-document.querySelectorAll('.nav-link').forEach(a=>a.classList.toggle('on',a.dataset.p===PAGE));
+document.querySelectorAll('.sn[data-p]').forEach(a=>{const on=a.dataset.p===PAGE;a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
+closeMenu();window.scrollTo(0,0);
 const v=$('#view');
 v.replaceChildren(el('div',{class:'empty'},ic('spinner','fa-spin')));
 v.classList.remove('enter');void v.offsetWidth;v.classList.add('enter');

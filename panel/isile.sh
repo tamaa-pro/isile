@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+export PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"   # Debian's plain `su` leaves the sbin directories out of PATH
 APP=/opt/vpnpanel
 DATA=/var/lib/vpnpanel
 PY="$APP/venv/bin/python"
@@ -455,7 +456,7 @@ fi
 declare -A INST STT ACC
 CK=(wsbridge udpcustom vaydns slowdns xray)
 declare -A CN=([wsbridge]="SSH WebSocket" [udpcustom]="UDP Custom" [vaydns]="VayDNS" [slowdns]="SlowDNS" [xray]="Xray")
-declare -A CD=([wsbridge]="SSH over a WebSocket bridge" [udpcustom]="SSH over UDP, third-party closed-source binary" [vaydns]="SSH and V2Ray through a DNS tunnel, open source" [slowdns]="SSH through a DNS tunnel for SlowDNS apps" [xray]="Runs VLESS, VMess and Trojan")
+declare -A CD=([wsbridge]="SSH over a WebSocket bridge" [udpcustom]="SSH over UDP, third-party closed-source binary" [vaydns]="SSH and V2Ray through a DNS tunnel (UDP, DoT or DoH from the client), open source" [slowdns]="SSH through a DNS tunnel for SlowDNS apps" [xray]="Runs VLESS, VMess and Trojan")
 comp_state(){
 local k i s a
 INST=(); STT=(); ACC=()
@@ -677,8 +678,8 @@ pd="$(dbget panel_domain)"
 pp="$(dbget port_panel)"
 local names
 names="$(dbq "SELECT name FROM accounts WHERE proto='ssh'")"
-systemctl disable --now vpnpanel vpnbridge vpnmux vpnstunnel xray udp-custom vpn-udpgw vaydns slowdns >/dev/null 2>&1
-rm -f /etc/systemd/system/vaydns.service /etc/systemd/system/slowdns.service /etc/systemd/system/vpnpanel.service /etc/systemd/system/vpnbridge.service /etc/systemd/system/vpnmux.service /etc/systemd/system/vpnstunnel.service /etc/systemd/system/xray.service /etc/systemd/system/udp-custom.service /etc/systemd/system/vpn-udpgw.service /etc/vpnpanel/udpgw.nft
+systemctl disable --now vpnpanel vpnbridge vpnmux vpnstunnel xray udp-custom vpn-udpgw vaydns vpnsocks slowdns >/dev/null 2>&1
+rm -f /etc/systemd/system/vaydns.service /etc/systemd/system/vpnsocks.service /etc/systemd/system/slowdns.service /etc/systemd/system/vpnpanel.service /etc/systemd/system/vpnbridge.service /etc/systemd/system/vpnmux.service /etc/systemd/system/vpnstunnel.service /etc/systemd/system/xray.service /etc/systemd/system/udp-custom.service /etc/systemd/system/vpn-udpgw.service /etc/vpnpanel/udpgw.nft
 systemctl daemon-reload
 if [ -d /usr/local/lib/isile/udp-custom ]; then
 up="$(grep -oE '"listen"[^,]*' /usr/local/lib/isile/udp-custom/config.json 2>/dev/null | grep -oE '[0-9]{1,5}' | tail -1)"
@@ -699,9 +700,11 @@ userdel udpc >/dev/null 2>&1
 userdel udpgw >/dev/null 2>&1
 userdel vaydns >/dev/null 2>&1
 userdel slowdns >/dev/null 2>&1
+userdel vpnsocks >/dev/null 2>&1
 groupdel udpc >/dev/null 2>&1
 groupdel vaydns >/dev/null 2>&1
 groupdel slowdns >/dev/null 2>&1
+groupdel vpnsocks >/dev/null 2>&1
 nft delete table inet vpnacct >/dev/null 2>&1
 for n in $names; do
 uid="$(id -u "$n" 2>/dev/null)"
