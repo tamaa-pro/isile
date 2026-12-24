@@ -1,4 +1,4 @@
-"""isile 1.11.9: link between the panel and the Isile Panel Android app.
+"""isile 1.12.0: link between the panel and the Isile Panel Android app.
 
 Everything about the app lives in this file: the key files, the linked apps, the end-to-end encrypted channel and the terminal.
 
@@ -46,7 +46,7 @@ TERM_MAX=4
 TERM_PER_APP=2
 TERM_BUF=262144
 TERM_IDLE=120
-DENY_PREFIX=("/api/applink","/api/logout","/api/password","/api/2fa","/api/sessions","/api/hwid","/api/public","/api/system/uninstall","/api/system/reset","/api/panel-domain","/api/panel-port")
+DENY_PREFIX=("/api/applink","/api/logout","/api/password","/api/2fa","/api/hwid","/api/public","/api/system/uninstall","/api/system/reset","/api/panel-domain","/api/panel-port")
 SEEN={}          # nonce -> expiry (replay cache)
 SEEN_LOCK=threading.Lock()
 TERMS={}         # terminal id -> Term
@@ -61,6 +61,10 @@ def init_tables():
 CREATE TABLE IF NOT EXISTS applink_apps(id TEXT PRIMARY KEY,kid TEXT NOT NULL,hwid TEXT NOT NULL,name TEXT NOT NULL DEFAULT '',model TEXT NOT NULL DEFAULT '',os TEXT NOT NULL DEFAULT '',appver TEXT NOT NULL DEFAULT '',ip TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,last INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'ok',sid TEXT NOT NULL DEFAULT '',skey TEXT NOT NULL DEFAULT '',sexp INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS applink_apps_kid ON applink_apps(kid);
 CREATE INDEX IF NOT EXISTS applink_apps_sid ON applink_apps(sid);""")
+        try:
+            c.execute("ALTER TABLE applink_keys ADD COLUMN caps TEXT")
+        except Exception:
+            pass
         c.commit()
     finally:
         c.close()
@@ -218,7 +222,7 @@ def link():
         finally:
             c.close()
     A.FAILS.pop(fk,None)
-    return reply({"ok":1,"sid":sid,"skey":skey,"ttl":SESSION_TTL,"now":now,"app":aid,"panel":{"version":A.VERSION,"host":A.host(),"user":A.get("admin_user",""),"term":bool(k["term"]),"tls":A.panel_https()}})
+    return reply({"ok":1,"sid":sid,"skey":skey,"ttl":SESSION_TTL,"now":now,"app":aid,"panel":{"version":A.VERSION,"host":A.host(),"user":A.get("admin_user",""),"term":bool(k["term"]),"caps":sorted(caps_of(k)),"tls":A.panel_https()}})
 # ---------------------------------------------------------------- terminal
 class Term:
     def __init__(s,tid,aid,cols,rows):
@@ -355,10 +359,17 @@ def op_term(op,p,app,k):
         except (TypeError,ValueError):
             return {"e":"bad_values"}
         with TLOCK:
+            # a terminal nobody has polled for 20 s is an orphan (its app closed it while the open request was still in flight): reclaim it before refusing
+            now=time.time()
+            full=len(TERMS)>=TERM_MAX or sum(1 for t in TERMS.values() if t.aid==aid)>=TERM_PER_APP
+            dead=[TERMS.pop(i) for i in [i for i,t in TERMS.items() if now-t.last>20 and (t.aid==aid or full)]] if full else []
             mine=sum(1 for t in TERMS.values() if t.aid==aid)
-            if len(TERMS)>=TERM_MAX or mine>=TERM_PER_APP:
-                return {"e":"term_limit"}
+            over=len(TERMS)>=TERM_MAX or mine>=TERM_PER_APP
             tid=secrets.token_hex(8)
+        for t in dead:
+            t.kill()
+        if over:
+            return {"e":"term_limit"}
         try:
             t=Term(tid,aid,cols,rows)
         except Exception as e:
@@ -398,9 +409,48 @@ def op_term(op,p,app,k):
         return {"ok":1}
     return {"e":"bad_op"}
 # ---------------------------------------------------------------- api proxy
+# What a key may do besides the basics. "term" (terminal) is a column of its own; a new key starts with only "write" ticked.
+CAPS=("write","logs","settings","domain","system","comps","nodes","api","bot","sec")
+def caps_of(k):
+    try:
+        v=k["caps"]
+    except (IndexError,KeyError,TypeError):
+        v=None
+    if v is None:
+        return {x for x in CAPS if x!="sec"}      # keys made before capabilities existed keep what they could do (not the security area)
+    return {x for x in str(v).split(",") if x in CAPS}
+def caps_clean(v):
+    if not isinstance(v,(list,tuple)):
+        return ""
+    return ",".join(x for x in CAPS if x in set(map(str,v)))
+def need_caps(only,m,body):
+    seg=only.split("/")[2]
+    if seg=="tgbot":
+        return {"bot"}
+    if seg=="apicfg":
+        return {"api"}
+    if seg=="nodes":
+        return {"nodes"}
+    if seg=="logs":
+        return {"logs"}
+    if seg=="sessions":
+        return {"sec"}
+    if seg in ("components","vaydns","slowdns"):
+        return set() if m=="GET" else {"comps"}
+    if seg=="domain":
+        return set() if m=="GET" else {"domain"}
+    if seg=="system":
+        return set() if m=="GET" else {"system"}
+    if seg=="accounts":
+        return set() if m=="GET" else {"write"}
+    if seg=="settings":
+        if m=="GET":
+            return set()
+        return {"sec"} if isinstance(body,dict) and "sess_mode" in body else {"settings"}
+    return set()
 # The app may reach only these areas of the panel's API (an allow-list, so a route added in the future is closed to the app until it is listed here).
-ALLOW_AREA=("stats","settings","logs","domain","system","components","vaydns","slowdns","accounts","apicfg","tgbot","nodes")
-def op_api(p):
+ALLOW_AREA=("stats","settings","logs","domain","system","components","vaydns","slowdns","accounts","apicfg","tgbot","nodes","sessions")
+def op_api(p,k):
     m=str(p.get("m","GET")).upper()
     path=str(p.get("p",""))
     if m not in ("GET","POST","PATCH","PUT","DELETE") or not path.startswith("/api/") or len(path)>400 or ".." in path:
@@ -418,6 +468,9 @@ def op_api(p):
     if f is None:
         return {"e":"forbidden"}
     body=p.get("b")
+    miss=need_caps(only,m,body)-caps_of(k)
+    if miss:
+        return {"e":"no_cap","detail":sorted(miss)[0]}
     if m!="GET":
         A.audit("applink-api","%s %s"%(m,only[:120]))   # every change made from the app leaves a trace in the panel's audit log
     kw={"method":m,"headers":{"X-Real-IP":A.client_ip()}}
@@ -477,7 +530,7 @@ def session():
         if op=="ping":
             return reply({"ok":1,"now":now,"version":A.VERSION,"exp":app["sexp"]})
         if op=="api":
-            return reply(op_api(p))
+            return reply(op_api(p,k))
         if op.startswith("term."):
             return reply(op_term(op,p,app,k))
         if op=="unlink":
@@ -496,7 +549,7 @@ def session():
 def label_of(v):
     return re.sub(r"[\x00-\x1f\x7f<>]"," ",str(v or "")).strip()[:40]
 def key_json(r,n):
-    return {"id":r["id"],"label":r["label"],"created":r["created"],"expires":r["expires"],"max_dev":r["max_dev"],"term":bool(r["term"]),"strict":bool(r["strict"]),"state":r["state"],"valid":key_ok(r),"last":r["last"],"apps":n}
+    return {"id":r["id"],"label":r["label"],"created":r["created"],"expires":r["expires"],"max_dev":r["max_dev"],"term":bool(r["term"]),"caps":sorted(caps_of(r)),"strict":bool(r["strict"]),"state":r["state"],"valid":key_ok(r),"last":r["last"],"apps":n}
 def web_get():
     c=A.db()
     try:
@@ -549,7 +602,7 @@ def web_key_new():
     now=int(time.time())
     c=A.db()
     try:
-        c.execute("INSERT INTO applink_keys(id,label,secret,created,expires,max_dev,term,strict) VALUES(?,?,?,?,?,?,?,?)",(kid,label,b64u(os.urandom(32)),now,now+days*86400 if days else 0,md,1 if d.get("term",False) else 0,1 if d.get("strict") else 0))
+        c.execute("INSERT INTO applink_keys(id,label,secret,created,expires,max_dev,term,strict,caps) VALUES(?,?,?,?,?,?,?,?,?)",(kid,label,b64u(os.urandom(32)),now,now+days*86400 if days else 0,md,1 if d.get("term",False) else 0,1 if d.get("strict") else 0,caps_clean(d.get("caps") if "caps" in d else ["write"])))
         c.commit()
     finally:
         c.close()
@@ -582,6 +635,8 @@ def web_key_edit(kid):
     for f in ("term","strict"):
         if f in d:
             sets[f]=1 if d[f] else 0
+    if "caps" in d:
+        sets["caps"]=caps_clean(d["caps"])
     if "state" in d:
         if d["state"] not in ("active","off"):
             return A.err("bad_values")

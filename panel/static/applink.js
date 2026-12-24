@@ -1,12 +1,12 @@
 'use strict';
-/* isile 1.11.9: "App link" page (Isile Panel Android app): master switch, key files and linked apps. Backend: applink.py
+/* isile 1.12.0: "App link" page (Isile Panel Android app): master switch, key files and linked apps. Backend: applink.py
    Loaded after i18n.js and before app.js (it only uses app.js helpers when a function runs). */
 Object.assign(I18N.ar,{
 nav_applink:'ربط التطبيق',al_title:'ربط التطبيق',al_hint:'اربط تطبيق Isile Panel للأندرويد بهذه اللوحة. الميزة معطّلة افتراضياً، وعند تعطيلها تُغلق كل منافذ التطبيق وتعود اللوحة كأن هذا القسم غير موجود.',
 al_master:'تفعيل ربط التطبيق',al_master_on:'مفعّل: منافذ التطبيق مفتوحة',al_master_off:'معطّل: كل منافذ التطبيق مغلقة (تعطيل كامل)',al_until:'يتعطل تلقائياً {0}',al_dur:'مدة التفعيل',al_dur_0:'حتى أُعطّله',al_dur_1:'ساعة',al_dur_6:'6 ساعات',al_dur_24:'24 ساعة',
 al_on_t:'تفعيل ربط التطبيق',al_on_h:'سيفتح هذا منافذ الاتصال الخاصة بالتطبيق. أدخل كلمة مرور المشرف للتأكيد. عطّله متى انتهيت من الربط لتبقى اللوحة محمية.',al_pw:'كلمة مرور المشرف',al_code:'رمز التحقق بخطوتين (إن كان مفعّلاً)',al_enable:'تفعيل',al_disable_c:'تعطيل الربط؟ تُغلق منافذ التطبيق وتُقطع الطرفيات المفتوحة وتنتهي جلسات التطبيقات فوراً.',al_disable:'تعطيل',
 al_off_note:'الربط معطّل. يمكنك تجهيز المفاتيح الآن لكنها لن تعمل قبل التفعيل.',al_terms:'طرفيات مفتوحة: {0}',al_url:'عنوان اللوحة في ملف المفتاح',
-al_keys:'مفاتيح التحقق',al_key_new:'مفتاح جديد',al_key_label:'اسم المفتاح',al_key_label_ph:'مثلاً: هاتفي',al_key_days:'مدة الصلاحية (أيام، 0 = بلا نهاية)',al_key_dev:'أقصى عدد أجهزة',al_key_term:'السماح بالطرفية',al_key_strict:'الأجهزة المضافة يدوياً فقط',al_key_strict_h:'لا يُربط إلا جهاز أضفتَ HWID الخاص به مسبقاً.',
+al_keys:'مفاتيح التحقق',al_key_new:'مفتاح جديد',al_key_label:'اسم المفتاح',al_key_label_ph:'مثلاً: هاتفي',al_key_days:'مدة الصلاحية (أيام، 0 = بلا نهاية)',al_key_dev:'أقصى عدد أجهزة',al_key_term:'السماح بالطرفية',al_caps:'الصلاحيات الحساسة',al_caps_h:'ما يستطيع التطبيق فعله بهذا المفتاح. أطفئ ما لا تحتاجه.',al_cap_write:'إدارة الحسابات (إنشاء وتعديل وحذف)',al_cap_logs:'السجلات',al_cap_settings:'إعدادات اللوحة (الحدود والصفحة العامة واللافتة)',al_cap_domain:'النطاق والشهادة',al_cap_system:'تحديث اللوحة وإعادة تشغيل الخدمات',al_cap_comps:'المكونات (تثبيت وإزالة وضبط)',al_cap_nodes:'الخوادم الفرعية',al_cap_api:'واجهة API والاشتراك',al_cap_bot:'بوت تيليجرام',al_cap_sec:'إعدادات الأمان (جلسات الويب ونمط الجلسة)',al_key_strict:'الأجهزة المضافة يدوياً فقط',al_key_strict_h:'لا يُربط إلا جهاز أضفتَ HWID الخاص به مسبقاً.',
 al_latest:'تنزيل آخر إصدار من التطبيق',al_latest_fail:'تعذر جلب آخر إصدار، تم فتح صفحة الإصدارات',al_key_empty:'لا توجد مفاتيح. أنشئ مفتاحاً ثم نزّل ملفه وأدخله في التطبيق.',al_download:'تنزيل الملف',al_renew:'تجديد',al_renew_t:'تجديد المفتاح',al_renew_h:'يُولَّد سر جديد ويبطل الملف القديم وتنتهي جلسات أجهزته. على كل تطبيق إدخال الملف الجديد.',al_renew_days:'صلاحية المفتاح الجديد (أيام، 0 = بلا نهاية)',al_edit:'تعديل',al_delete:'حذف',al_delete_key:'حذف المفتاح «{0}» مع كل التطبيقات المرتبطة به؟',
 al_k_active:'فعّال',al_k_off:'موقوف',al_k_expired:'منتهٍ',al_k_pause:'إيقاف',al_k_resume:'استئناف',al_expires:'ينتهي',al_never:'بلا نهاية',al_devices:'الأجهزة',al_term:'الطرفية',al_yes:'مسموحة',al_no:'ممنوعة',al_strict:'يدوي فقط',al_last:'آخر استخدام',al_created:'أُنشئ',
 al_apps:'التطبيقات المتصلة',al_app_add:'إضافة تطبيق',al_app_empty:'لا توجد تطبيقات مرتبطة بعد.',al_app_online:'متصل',al_app_offline:'غير متصل',al_app_pending:'بانتظار الربط',al_hwid:'HWID',al_hwid_h:'معرّف الجهاز: 32 خانة تظهر في شاشة الربط بالتطبيق.',al_app_key:'المفتاح',al_app_dev:'الجهاز',al_app_name:'اسم (اختياري)',al_app_ip:'آخر عنوان',al_app_ver:'إصدار التطبيق',al_app_del:'إزالة التطبيق',al_app_del_c:'إزالة هذا التطبيق؟ تنتهي جلسته وتُغلق طرفياته ويتحرر مكانه في المفتاح.',
@@ -18,7 +18,7 @@ nav_applink:'App link',al_title:'App link',al_hint:'Link the Isile Panel Android
 al_master:'Enable app link',al_master_on:'On: the app ports are open',al_master_off:'Off: every app port is closed (fully disabled)',al_until:'Switches off by itself {0}',al_dur:'For how long',al_dur_0:'Until I turn it off',al_dur_1:'1 hour',al_dur_6:'6 hours',al_dur_24:'24 hours',
 al_on_t:'Enable app link',al_on_h:'This opens the connection ports used by the app. Enter the admin password to confirm. Turn it off when you are done linking to keep the panel protected.',al_pw:'Admin password',al_code:'Two-step code (if enabled)',al_enable:'Enable',al_disable_c:'Disable the link? The app ports close, open terminals are cut and every app session ends at once.',al_disable:'Disable',
 al_off_note:'The link is off. You can prepare keys now, but they will not work until you enable it.',al_terms:'Open terminals: {0}',al_url:'Panel address written in the key file',
-al_keys:'Verification keys',al_key_new:'New key',al_key_label:'Key name',al_key_label_ph:'e.g. My phone',al_key_days:'Validity (days, 0 = never)',al_key_dev:'Max devices',al_key_term:'Allow the terminal',al_key_strict:'Manually added devices only',al_key_strict_h:'Only a device whose HWID you added beforehand can link.',
+al_keys:'Verification keys',al_key_new:'New key',al_key_label:'Key name',al_key_label_ph:'e.g. My phone',al_key_days:'Validity (days, 0 = never)',al_key_dev:'Max devices',al_key_term:'Allow the terminal',al_caps:'Sensitive permissions',al_caps_h:'What the app may do with this key. Turn off what it does not need.',al_cap_write:'Manage accounts (create, edit, delete)',al_cap_logs:'Logs',al_cap_settings:'Panel settings (limits, public page, banner)',al_cap_domain:'Domain and certificate',al_cap_system:'Update the panel and restart services',al_cap_comps:'Components (install, remove, configure)',al_cap_nodes:'Servers',al_cap_api:'API and subscription',al_cap_bot:'Telegram bot',al_cap_sec:'Security settings (web sessions and session mode)',al_key_strict:'Manually added devices only',al_key_strict_h:'Only a device whose HWID you added beforehand can link.',
 al_latest:'Download the latest app version',al_latest_fail:'Could not fetch the latest version, opened the releases page',al_key_empty:'No keys yet. Create one, download its file and enter it in the app.',al_download:'Download file',al_renew:'Renew',al_renew_t:'Renew the key',al_renew_h:'A new secret is generated, the old file stops working and its devices’ sessions end. Every app must enter the new file.',al_renew_days:'Validity of the new key (days, 0 = never)',al_edit:'Edit',al_delete:'Delete',al_delete_key:'Delete the key “{0}” and every app linked with it?',
 al_k_active:'Active',al_k_off:'Paused',al_k_expired:'Expired',al_k_pause:'Pause',al_k_resume:'Resume',al_expires:'Expires',al_never:'Never',al_devices:'Devices',al_term:'Terminal',al_yes:'Allowed',al_no:'Blocked',al_strict:'Manual only',al_last:'Last used',al_created:'Created',
 al_apps:'Connected apps',al_app_add:'Add app',al_app_empty:'No app is linked yet.',al_app_online:'Online',al_app_offline:'Offline',al_app_pending:'Waiting to link',al_hwid:'HWID',al_hwid_h:'The device id: 32 characters shown on the app’s link screen.',al_app_key:'Key',al_app_dev:'Device',al_app_name:'Name (optional)',al_app_ip:'Last address',al_app_ver:'App version',al_app_del:'Remove app',al_app_del_c:'Remove this app? Its session ends, its terminals close and its place in the key is freed.',
@@ -28,6 +28,7 @@ e_device_limit:'The key reached its maximum number of devices',e_bad_hwid:'Inval
 const alAgo=ts=>{if(!ts)return t('al_never');const s=Math.max(0,Math.floor(Date.now()/1000-ts));return s<10?t('al_ago_n'):s<60?t('al_s',s):s<3600?t('al_m',Math.floor(s/60)):s<86400?t('al_h',Math.floor(s/3600)):t('al_d',Math.floor(s/86400))};
 const alDate=ts=>ts?new Date(ts*1000).toLocaleString(LANG==='ar'?'ar-u-nu-latn':'en-GB',{dateStyle:'medium',timeStyle:'short'}):t('al_never');
 const alDownload=id=>{const a=el('a',{href:'/api/applink/keys/'+id+'/file',download:''});document.body.append(a);a.click();a.remove()};
+const AL_CAPS=['write','logs','settings','domain','system','comps','nodes','api','bot','sec'];
 const AL_REL='https://github.com/tamaa-pro/isile/releases';
 async function alLatest(){
 try{const r=await fetch('https://api.github.com/repos/tamaa-pro/isile/releases?per_page=30',{headers:{Accept:'application/vnd.github+json'}});
@@ -49,20 +50,20 @@ function alKeyForm(o){
 const label=el('input',{maxlength:40,placeholder:t('al_key_label_ph'),value:o.label||''});
 const days=alNum(o.days!==undefined?o.days:0);
 const dev=alNum(o.max_dev||1);
-let term=!!o.term,strict=!!o.strict;
+let term=!!o.term,strict=!!o.strict;const caps=new Set(o.caps||['write']);
 const els=[field(t('al_key_label'),label),field(t('al_key_days'),days),field(t('al_key_dev'),dev),
 el('div',{class:'f'},el('div',{class:'kv'},el('span',{},t('al_key_term')),sw(term,v=>{term=v}))),
-el('div',{class:'f'},el('div',{class:'kv'},el('span',{},t('al_key_strict')),sw(strict,v=>{strict=v})),el('small',{class:'muted'},t('al_key_strict_h')))];
-return{els,get:()=>({label:label.value.trim(),days:parseInt(days.value||'0',10),max_dev:parseInt(dev.value||'1',10),term,strict})}}
+el('div',{class:'f'},el('div',{class:'kv'},el('span',{},t('al_key_strict')),sw(strict,v=>{strict=v})),el('small',{class:'muted'},t('al_key_strict_h'))),el('div',{class:'f'},el('b',{},t('al_caps')),el('small',{class:'muted'},t('al_caps_h')),...AL_CAPS.map(c=>el('div',{class:'kv'},el('span',{},t('al_cap_'+c)),sw(caps.has(c),v=>{v?caps.add(c):caps.delete(c)}))))];
+return{els,get:()=>({label:label.value.trim(),days:parseInt(days.value||'0',10),max_dev:parseInt(dev.value||'1',10),term,strict,caps:[...caps]})}}
 function alKeyNew(){
 const f=alKeyForm({});
 const d=modal(t('al_key_new'),el('div',{class:'form'},...f.els),[btn(t('create'),'plus',async()=>{
 try{await api('POST','/api/applink/keys',f.get());d.close();toast(t('al_created_ok'));viewApplink()}catch(e){terr(e)}},'pri')])}
 function alKeyEdit(k){
-const f=alKeyForm({label:k.label,max_dev:k.max_dev,term:k.term,strict:k.strict,days:undefined});
+const f=alKeyForm({label:k.label,max_dev:k.max_dev,term:k.term,strict:k.strict,caps:k.caps,days:undefined});
 const d=modal(t('al_edit'),el('div',{class:'form'},...f.els.filter((_,i)=>i!==1)),[btn(t('save'),'floppy-disk',async()=>{
 const m=f.get();
-try{await api('PATCH','/api/applink/keys/'+k.id,{label:m.label,max_dev:m.max_dev,term:m.term,strict:m.strict});d.close();toast(t('al_saved'));viewApplink()}catch(e){terr(e)}},'pri')])}
+try{await api('PATCH','/api/applink/keys/'+k.id,{label:m.label,max_dev:m.max_dev,term:m.term,strict:m.strict,caps:m.caps});d.close();toast(t('al_saved'));viewApplink()}catch(e){terr(e)}},'pri')])}
 function alKeyRenew(k){
 const days=alNum(0);
 const d=modal(t('al_renew_t'),el('div',{class:'form'},el('div',{class:'muted sm'},t('al_renew_h')),field(t('al_renew_days'),days)),[btn(t('al_renew'),'rotate',async()=>{
@@ -85,7 +86,7 @@ el('div',{class:'kv'},el('span',{},'ID'),el('b',{class:'ltr'},k.id)),
 el('div',{class:'kv'},el('span',{},t('al_keys')),st),
 el('div',{class:'kv'},el('span',{},t('al_expires')),el('b',{},alDate(k.expires))),
 el('div',{class:'kv'},el('span',{},t('al_devices')),el('b',{class:'ltr'},k.apps+' / '+k.max_dev+(k.strict?' · '+t('al_strict'):''))),
-el('div',{class:'kv'},el('span',{},t('al_term')),k.term?pill('warn',t('al_yes')):pill('off',t('al_no'))),
+el('div',{class:'kv'},el('span',{},t('al_term')),k.term?pill('warn',t('al_yes')):pill('off',t('al_no'))),el('div',{class:'kv'},el('span',{},t('al_caps')),el('span',{class:'ltr'},(k.caps||[]).length+' / '+AL_CAPS.length)),
 el('div',{class:'kv'},el('span',{},t('al_last')),el('b',{},alAgo(k.last))),
 el('div',{class:'row'},btn(t('al_download'),'download',()=>alDownload(k.id),'pri'),btn(t('al_renew'),'rotate',()=>alKeyRenew(k)),btn(t('al_edit'),'pen-to-square',()=>alKeyEdit(k)),btn(k.state==='active'?t('al_k_pause'):t('al_k_resume'),k.state==='active'?'pause':'play',()=>alKeyToggle(k)),btn(t('al_delete'),'trash',()=>alKeyDel(k),'dgr')))}
 function alAppCard(a){
@@ -107,8 +108,8 @@ el('div',{class:'kv'},el('span',{},sub),sw(r.enabled,on=>{if(on)alEnable();else{
 r.enabled?el('div',{class:'kv'},el('span',{},t('al_terms',r.terms)),el('span',{})):el('div',{class:'hint'},ic('circle-info'),t('al_off_note')),
 el('div',{class:'kv'},el('span',{},t('al_url')),el('b',{class:'ltr',style:'word-break:break-all'},r.url)));
 const head=el('div',{class:'nd-head'},el('div',{class:'nd-hd'},el('h2',{class:'nd-t'},ic('mobile-screen-button'),t('al_title')),el('div',{class:'nd-h2'},t('al_hint'))),btn(t('al_latest'),'download',alLatest,''));
-const kh=el('div',{class:'nd-head',style:'margin-top:22px'},el('div',{class:'nd-hd'},el('h2',{class:'nd-t'},ic('key'),t('al_keys'))),btn(t('al_key_new'),'plus',alKeyNew,'pri'));
-const ah=el('div',{class:'nd-head',style:'margin-top:22px'},el('div',{class:'nd-hd'},el('h2',{class:'nd-t'},ic('mobile-screen-button'),t('al_apps'))),btn(t('al_app_add'),'plus',()=>alAppAdd(r.keys),''));
+const kh=el('div',{class:'nd-head nd-gap'},el('div',{class:'nd-hd'},el('h2',{class:'nd-t'},ic('key'),t('al_keys'))),btn(t('al_key_new'),'plus',alKeyNew,'pri'));
+const ah=el('div',{class:'nd-head nd-gap'},el('div',{class:'nd-hd'},el('h2',{class:'nd-t'},ic('mobile-screen-button'),t('al_apps'))),btn(t('al_app_add'),'plus',()=>alAppAdd(r.keys),''));
 v.replaceChildren(...[head,el('div',{class:'ndgrid'},master),kh,el('div',{class:'ndgrid'},...r.keys.map(alKeyCard)),r.keys.length?null:el('div',{class:'empty'},t('al_key_empty')),ah,el('div',{class:'ndgrid'},...r.apps.map(alAppCard)),r.apps.length?null:el('div',{class:'empty'},t('al_app_empty'))].filter(Boolean));
 clearInterval(ALTM);
 ALTM=setInterval(()=>{if(PAGE!=='applink'||document.hidden||document.querySelector('dialog[open], .modal'))return;viewApplink().catch(()=>{})},10000)}
