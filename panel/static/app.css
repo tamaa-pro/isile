@@ -726,3 +726,12 @@ dialog,.dlg-b{overscroll-behavior:contain}
 /* inside the Android app's browser view, blurred layers make dialogs render blank and scrolling stutter: drop them there */
 html.inapp .top,html.inapp .ovl,html.inapp .scrim,html.inapp dialog::backdrop{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
 html.inapp dialog,html.inapp dialog::backdrop,html.inapp .ovl{animation:none!important}
+.ovl-fix{position:fixed;left:0;top:0;right:0;bottom:0;z-index:3000;background:rgba(5,8,20,.72);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box}
+dialog.fx{position:static;margin:0;display:flex;flex-direction:column;overflow:hidden;animation:none!important}
+dialog.fx:not([open]){display:none}
+dialog.fx .dlg-h,dialog.fx .dlg-f{flex:0 0 auto}
+dialog.fx .dlg-b{flex:1 1 auto;min-height:0;overflow:auto}
+dialog.wide{width:min(760px,96vw)}
+dialog.fx.wide{width:min(760px,96vw)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.nd-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}

@@ -1,4 +1,4 @@
-"""isile 1.12.1: link between the panel and the Isile Panel Android app.
+"""isile 1.13.0: link between the panel and the Isile Panel Android app.
 
 Everything about the app lives in this file: the key files, the linked apps, the end-to-end encrypted channel and the terminal.
 
@@ -410,14 +410,14 @@ def op_term(op,p,app,k):
     return {"e":"bad_op"}
 # ---------------------------------------------------------------- api proxy
 # What a key may do besides the basics. "term" (terminal) is a column of its own; a new key starts with only "write" ticked.
-CAPS=("write","logs","settings","domain","system","comps","nodes","api","bot","sec")
+CAPS=("write","logs","settings","domain","system","comps","nodes","api","bot","sec","host")
 def caps_of(k):
     try:
         v=k["caps"]
     except (IndexError,KeyError,TypeError):
         v=None
     if v is None:
-        return {x for x in CAPS if x!="sec"}      # keys made before capabilities existed keep what they could do (not the security area)
+        return {x for x in CAPS if x not in ("sec","host")}      # keys made before capabilities existed keep what they could do (not the security area, not hosting)
     return {x for x in str(v).split(",") if x in CAPS}
 def caps_clean(v):
     if not isinstance(v,(list,tuple)):
@@ -435,6 +435,8 @@ def need_caps(only,m,body):
         return {"logs"}
     if seg=="sessions":
         return {"sec"}
+    if seg=="hosting":
+        return {"host"}
     if seg in ("components","vaydns","slowdns"):
         return set() if m=="GET" else {"comps"}
     if seg=="domain":
@@ -449,7 +451,7 @@ def need_caps(only,m,body):
         return {"sec"} if isinstance(body,dict) and "sess_mode" in body else {"settings"}
     return set()
 # The app may reach only these areas of the panel's API (an allow-list, so a route added in the future is closed to the app until it is listed here).
-ALLOW_AREA=("stats","settings","logs","domain","system","components","vaydns","slowdns","accounts","apicfg","tgbot","nodes","sessions")
+ALLOW_AREA=("stats","settings","logs","domain","system","components","vaydns","slowdns","accounts","apicfg","tgbot","nodes","sessions","hosting")
 def op_api(p,k):
     m=str(p.get("m","GET")).upper()
     path=str(p.get("p",""))

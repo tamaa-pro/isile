@@ -8,6 +8,7 @@ from flask import Flask,request,session,jsonify,render_template,redirect,Respons
 from werkzeug.security import generate_password_hash,check_password_hash
 import sshconn
 import apisub
+import hosting
 import tgbot
 import nodes
 import applink
@@ -3179,6 +3180,7 @@ def public_page(name):
 apisub.setup(globals())
 tgbot.setup(globals())
 nodes.setup(globals())
+hosting.setup(globals())
 applink.setup(globals())
 def main():
     cmd=sys.argv[1] if len(sys.argv)>1 else "serve"

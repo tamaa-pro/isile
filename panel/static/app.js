@@ -32,7 +32,13 @@ const kv=(l,v,x)=>el('div',{class:'kv'},el('span',{},l),x?el('div',{class:'kv-v'
 const SI={active:'circle-check',disabled:'ban',expired:'circle-xmark',limit:'triangle-exclamation'};
 const sti=a=>el('span',{class:'sti '+SC[a.status],title:t('st_'+a.status)},ic(SI[a.status]||'circle'));
 const copy=async v=>{try{await navigator.clipboard.writeText(v);toast(t('copied'))}catch{toast(t('copy_fail'))}};
-const modal=(title,body,btns=[],cls='')=>{const d=el('dialog',{class:cls},el('div',{class:'dlg-h'},el('h3',{},title),el('button',{class:'icon-btn',title:t('close'),onclick:()=>d.close()},ic('xmark'))),el('div',{class:'dlg-b'},body),btns.length?el('div',{class:'dlg-f'},...btns):null);d.addEventListener('close',()=>d.remove());const cl=d.close.bind(d);d.close=()=>{if(!d.open||d.classList.contains('cl'))return;d.classList.add('cl');setTimeout(()=>cl(),170)};d.addEventListener('cancel',e=>{e.preventDefault();d.close()});document.body.append(d);d.showModal();return d};
+const modal=(title,body,btns=[],cls='')=>{const d=el('dialog',{class:cls},el('div',{class:'dlg-h'},el('h3',{},title),el('button',{class:'icon-btn',title:t('close'),onclick:()=>d.close()},ic('xmark'))),el('div',{class:'dlg-b'},body),btns.length?el('div',{class:'dlg-f'},...btns):null);d.addEventListener('close',()=>d.remove());const cl=d.close.bind(d);d.close=()=>{if(!d.open||d.classList.contains('cl'))return;d.classList.add('cl');setTimeout(()=>cl(),170)};d.addEventListener('cancel',e=>{e.preventDefault();d.close()});if(document.documentElement.classList.contains('inapp')){
+// inside the Android app's browser view the native top-layer <dialog> can collapse to a thin line: show it as a plain fixed overlay with pixel sizes instead
+const ov=el('div',{class:'ovl-fix'});d.classList.add('fx');ov.append(d);document.body.append(ov);
+const fit=()=>{const h=Math.max(320,window.innerHeight||document.documentElement.clientHeight||screen.height||700);d.style.maxHeight=Math.floor(h*.92)+'px';const b=d.querySelector('.dlg-b');if(b)b.style.maxHeight=Math.floor(h*.62)+'px'};
+d.addEventListener('close',()=>{ov.remove();window.removeEventListener('resize',fit)});
+d.show();fit();window.addEventListener('resize',fit);return d}
+document.body.append(d);d.showModal();return d};
 const btn=(label,icon,f,c='')=>el('button',{class:'btn '+c,type:'button',onclick:f},icon?ic(icon):null,label?el('span',{},label):null);
 const seg=(opts,val,on)=>{const box=el('div',{class:'seg'});const thumb=el('i',{class:'seg-i'});let btns=null;
 const place=()=>{const b=box.querySelector('button.on');if(!box.offsetWidth)return;if(!b){thumb.style.opacity=0;return}thumb.style.opacity=1;thumb.style.width=b.offsetWidth+'px';thumb.style.height=b.offsetHeight+'px';thumb.style.transform='translate('+b.offsetLeft+'px,'+b.offsetTop+'px)'};
@@ -934,7 +940,7 @@ localStorage.setItem('lang',v);
 const d=document.documentElement;d.lang=v;d.dir=v==='ar'?'rtl':'ltr';LANG=v;
 shell();route()
 }
-const NAV=[['dashboard','gauge-high'],['accounts','users'],['nodes','server'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['applink','mobile-screen-button'],['system','gears']];
+const NAV=[['dashboard','gauge-high'],['accounts','users'],['nodes','server'],0,['customize','palette'],['security','user-shield'],['protocols','puzzle-piece'],['bot','robot'],['api','plug'],['hosting','cloud'],['applink','mobile-screen-button'],['system','gears']];
 const pageHead=p=>el('div',{class:'pg-h'},el('span',{class:'ico c1'},ic((NAV.find(x=>x&&x[0]===p)||[0,'gear'])[1])),el('h2',{},t('nav_'+p)));
 const VIEWS={
 dashboard:async()=>{await Promise.all([loadStats(),loadAcc()]);drawDash()},
@@ -945,6 +951,7 @@ protocols:()=>viewSettings('protocols'),
 nodes:()=>viewNodes(),
 bot:()=>viewSettings('bot'),
 api:()=>viewSettings('api'),
+hosting:()=>viewHosting(),
 applink:()=>viewApplink(),
 system:()=>viewSettings('system')
 };

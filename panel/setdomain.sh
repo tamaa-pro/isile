@@ -102,6 +102,7 @@ $RIP
 server_name _;
 server_tokens off;
 location ^~ /.well-known/acme-challenge/ { root /var/www/certbot; }
+include /etc/isile-hosting/nginx/*.conf;
 location ^~ /vless-xhttp { proxy_pass http://127.0.0.1:10211; $XH }
 location ^~ /vmess-xhttp { proxy_pass http://127.0.0.1:10213; $XH }
 location ^~ /trojan-xhttp { proxy_pass http://127.0.0.1:10212; $XH }
@@ -147,6 +148,7 @@ $RIP
 server_name _;
 server_tokens off;
 location ^~ /.well-known/acme-challenge/ { root /var/www/certbot; }
+include /etc/isile-hosting/nginx/*.conf;
 location ^~ /vless-xhttp { proxy_pass http://127.0.0.1:10201; $XH }
 location ^~ /vmess-xhttp { proxy_pass http://127.0.0.1:10203; $XH }
 location ^~ /trojan-xhttp { proxy_pass http://127.0.0.1:10202; $XH }
